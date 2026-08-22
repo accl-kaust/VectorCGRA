@@ -97,6 +97,7 @@ commands will create and activate the virtual environment:
  % pip install --upgrade pip setuptools twine
  % pip install hypothesis
  % pip install pytest
+ % pip install PyYAML
  % pip install py-markdown-table
  % pip list
 ```

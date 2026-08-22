@@ -209,7 +209,7 @@ class VectorCgraDesign:
     registers = register_spec(
       self.num_fu_inputs, self.registers_per_bank, self.contexts, self.data_width,
     )
-    channel = channel_spec(self.data_width)
+    channel = channel_spec(self.data_width, self.contexts)
     input_pad = pad_spec("input", self.data_width)
     output_pad = pad_spec("output", self.data_width)
     specs = (fu, interior_fu, routing, fu_routing, registers, channel, input_pad, output_pad)
@@ -252,11 +252,26 @@ class VectorCgraDesign:
         for decision in decisions:
           source, destination = decision.template.split("_to_")
           source_index = int(source[2:])
-          fragments.append((decision.time % ii, {
-            field: {int(destination[3:]): source_index + 1},
+          destination_index = int(destination[3:])
+          control_time = decision.time
+          if field == "fu_xbar_outport":
+            control_time -= 1
+          if control_time < 0:
+            raise FabricError(
+              f"{decision.instance}.{decision.template} precedes native control time zero"
+            )
+          fragments.append((control_time % ii, {
+            field: {destination_index: source_index + 1},
           }))
           target = "routing" if field == "routing_xbar_outport" else "fu_routing"
-          prologues.extend(prologue(decision, target, ii, source_index))
+          count = control_time // ii
+          if count > _NATIVE_PROLOGUE_MAX:
+            raise FabricError(
+              f"{decision.instance}.{decision.template} needs prologue {count}; "
+              f"native maximum is {_NATIVE_PROLOGUE_MAX}"
+            )
+          if count:
+            prologues.append((control_time % ii, target, source_index, count))
         return tuple(fragments), (), tuple(prologues), ()
       return encode
 
@@ -381,6 +396,7 @@ class VectorCgraDesign:
   def _register_fragments(self, decisions, ii):
     fragments = []
     occupied = {bank: [set() for _ in range(self.registers_per_bank)] for bank in range(self.num_fu_inputs)}
+    groups = {}
     for decision in sorted(decisions, key=lambda item: (item.time, item.template)):
       if decision.template.endswith("_bypass"):
         continue
@@ -389,24 +405,39 @@ class VectorCgraDesign:
         raise FabricError(f"unknown register template {decision.template}")
       source, destination, bank_text, delay_text = match.groups()
       bank, delay = int(bank_text), int(delay_text)
-      if delay > ii:
+      if delay >= ii:
         raise FabricError(
-          f"{decision.template} delay {delay} exceeds II {ii}; native static register "
+          f"{decision.template} delay {delay} reaches II {ii}; native static register "
           "selection cannot preserve multiple in-flight values"
         )
-      live_slots = {(decision.time + offset) % ii for offset in range(delay)}
+      groups.setdefault(
+        (decision.time, bank, source, destination), set()
+      ).add(delay)
+    # The fabric net law guarantees that decisions sharing this register input
+    # and absolute write time carry one value. One native write can therefore
+    # feed every requested read delay from the same allocated word.
+    for (time, bank, source, destination), delays in sorted(groups.items()):
+      physical_lead = 1 if source == "fu" else 0
+      write_time = time - physical_lead
+      if write_time < 0:
+        raise FabricError("native FU result storage precedes control time zero")
+      live_slots = {
+        (write_time + offset) % ii
+        for offset in range(max(delays) + physical_lead + 1)
+      }
       register = next((index for index, used in enumerate(occupied[bank]) if used.isdisjoint(live_slots)), None)
       if register is None:
-        raise FabricError(f"cannot allocate bank {bank} for {decision.template} at time {decision.time}")
+        raise FabricError(f"cannot allocate bank {bank} for a hold at time {time}")
       occupied[bank][register].update(live_slots)
       write_from = 1 if source == "routing" else 2
       read_towards = 1 if destination == "fu" else 2
-      fragments.append((decision.time % ii, {
+      fragments.append((write_time % ii, {
         "write_reg_from": {bank: write_from}, "write_reg_idx": {bank: register},
       }))
-      fragments.append(((decision.time + delay) % ii, {
-        "read_reg_towards": {bank: read_towards}, "read_reg_idx": {bank: register},
-      }))
+      for delay in sorted(delays):
+        fragments.append(((time + delay) % ii, {
+          "read_reg_towards": {bank: read_towards}, "read_reg_idx": {bank: register},
+        }))
     return fragments
 
   def lower_mapping(self, mapping: Union[MappingPackage, str, Path, Mapping]):
@@ -507,7 +538,14 @@ class VectorCgraDesign:
           else:
             fields.setdefault(field, {})[index] = value
         controls[tile][slot] = controls[tile][slot].merge(fields, f"tile {tile} slot {slot}")
-    frozen_controls = {tile: tuple(words) for tile, words in controls.items()}
+    active_tiles = {
+      self._instances[instance_id].tile for instance_id in grouped
+      if self._instances[instance_id].tile is not None
+    }
+    frozen_controls = {
+      tile: tuple(words) for tile, words in controls.items()
+      if tile in active_tiles
+    }
     constant_prologues = {}
     for record in constants:
       constant_prologues.setdefault(record.tile, set()).add(record.time // mapping.ii)

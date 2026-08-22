@@ -110,9 +110,9 @@ INTERNAL_COMPONENT_OWNERS = {
 ZERO_INPUT = {"CONST", "LD_CONST", "LOOP_COUNT", "LOOP_DELIVERY", "NAH", "STREAM_LD"}
 ONE_INPUT = {
   "ADD_CONST", "ADD_CONST_LD", "AND_CONST", "BIT_NOT", "DIV_CONST",
-  "EXTRACT_PREDICATE", "FADD_CONST", "FINC", "FMUL_CONST", "GEP_CONST",
+  "EQ_CONST", "EXTRACT_PREDICATE", "FADD_CONST", "FINC", "FMUL_CONST", "GEP_CONST",
   "GRT_ALWAYS", "GRT_ONCE", "GRT_ONCE_CONST", "GTE_CONST", "GT_CONST",
-  "INC", "LD", "LLS_CONST", "LT_CONST", "MUL_CONST", "NOT", "OR_CONST", "PAS",
+  "INC", "LD", "LLS_CONST", "LT_CONST", "MUL_CONST", "NE_CONST", "NOT", "OR_CONST", "PAS",
   "PHI_CONST", "REM_CONST", "RET", "RET_VOID", "STR_CONST", "SUB_CONST",
   "VEC_ADD_CONST", "VEC_ADD_CONST_COMBINED", "VEC_INC", "VEC_INC_COMBINED",
   "VEC_SUB_CONST", "VEC_SUB_CONST_COMBINED",
@@ -212,7 +212,7 @@ def _native_bindings(operation):
   return (), tuple((f"imm_{name}", name) for name in names)
 
 
-def _operation_template(operation, data_width, signature=None, input_indices=None, latency=0):
+def _operation_template(operation, data_width, signature=None, input_indices=None, latency=1):
   if signature is None:
     input_count = (
       0 if operation in ZERO_INPUT else
@@ -367,10 +367,29 @@ def crossbar_spec(name, num_inputs, num_outputs, data_width):
   return ComponentSpec(name, resources, tuple(templates))
 
 
-def channel_spec(data_width):
+def channel_spec(data_width, contexts):
+  resources = (
+    Resource("in", "pin", width=data_width),
+    Resource("out", "pin", width=data_width),
+    Resource("slot", "internal", capacity=1),
+  )
+  templates = [Template(
+    "wire", "route", "ROUTE", (("in", 0),), (("out", 0),),
+    (Allocation("in", at=0), Allocation("slot", at=0), Allocation("out", at=0)),
+    hop_weight=0,
+  )]
+  for delay in range(1, contexts + 1):
+    templates.append(Template(
+      f"wait{delay}", "route", "ROUTE", (("in", 0),), (("out", delay),),
+      (
+        Allocation("in", at=0),
+        Allocation("slot", span=(0, delay - 1)),
+        Allocation("out", at=delay),
+      ),
+      hop_weight=0,
+    ))
   return ComponentSpec(
-    "ChannelRTL", (Resource("in", "pin", width=data_width), Resource("out", "pin", width=data_width), Resource("slot", "internal", capacity=1)),
-    (Template("wire", "route", "ROUTE", (("in", 0),), (("out", 0),), (Allocation("in", at=0), Allocation("slot", at=0), Allocation("out", at=0)), hop_weight=0),),
+    "ChannelRTL", resources, tuple(templates),
   )
 
 
@@ -391,21 +410,35 @@ def register_spec(num_banks, num_registers, contexts, data_width):
       f"routing_to_fu_bank{bank}_bypass", "route", "ROUTE",
       ((f"routing_in{bank}", 0),), ((f"fu_out{bank}", 0),),
       (Allocation(f"routing_in{bank}", at=0), Allocation(f"fu_out{bank}", at=0)),
-      hop_weight=0,
+      hop_weight=1,
     ))
-    for delay in range(1, contexts + 1):
-      for source, destination in (("routing", "fu"), ("fu", "routing")):
-        templates.append(Template(
-          f"{source}_to_{destination}_bank{bank}_hold{delay}", "route", "ROUTE",
-          ((f"{source}_in{bank}", 0),), ((f"{destination}_out{bank}", delay),),
-          (
-            Allocation(f"{source}_in{bank}", at=0),
-            Allocation(f"bank{bank}_words", span=(0, delay - 1)),
-            Allocation(f"bank{bank}_write", at=0),
-            Allocation(f"bank{bank}_read", at=delay),
-            Allocation(f"{destination}_out{bank}", at=delay),
-          ), hop_weight=0,
-        ))
+    templates.append(Template(
+      f"fu_to_routing_bank{bank}_hold0", "route", "ROUTE",
+      ((f"fu_in{bank}", 0),), ((f"routing_out{bank}", 0),),
+      (
+        Allocation(f"fu_in{bank}", at=0),
+        Allocation(f"bank{bank}_words", at=0),
+        Allocation(f"bank{bank}_write", at=0),
+        Allocation(f"bank{bank}_read", at=0),
+        Allocation(f"routing_out{bank}", at=0),
+      ), hop_weight=1,
+    ))
+    # A stored routing-crossbar input is accepted only while the tile runs
+    # NAH, a cross-component restriction the generic fabric cannot express.
+    # Keep that path as a combinational bypass; all declared storage captures
+    # FU results, which is independently schedulable in any producer control.
+    for delay in range(1, contexts):
+      templates.append(Template(
+        f"fu_to_routing_bank{bank}_hold{delay}", "route", "ROUTE",
+        ((f"fu_in{bank}", 0),), ((f"routing_out{bank}", delay),),
+        (
+          Allocation(f"fu_in{bank}", at=0),
+          Allocation(f"bank{bank}_words", span=(0, delay - 1)),
+          Allocation(f"bank{bank}_write", at=0),
+          Allocation(f"bank{bank}_read", at=delay),
+          Allocation(f"routing_out{bank}", at=delay),
+        ), hop_weight=1,
+      ))
   return ComponentSpec("RegisterClusterRTL", resources, tuple(templates), {"registers_per_bank": num_registers})
 
 

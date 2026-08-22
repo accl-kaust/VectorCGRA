@@ -95,6 +95,9 @@ def test_fabric_composes_only_data_plane_and_resolves_every_net_endpoint():
   assert wire["id"] == "wire"
   assert wire["ins"] == [["in", 0]]
   assert wire["outs"] == [["out", 0]]
+  waits = {item["id"]: item for item in channel["templates"][1:]}
+  assert set(waits) == {"wait1", "wait2", "wait3", "wait4"}
+  assert waits["wait2"]["outs"] == [["out", 2]]
 
 
 def test_fabric_exposes_only_native_io_and_memory_reachability():
@@ -231,10 +234,18 @@ def test_lowering_folds_absolute_decisions_without_replication():
   assert program.controls[0][1].operation == OPCODES["ADD"]
   assert program.controls[0][1].fu_in[:2] == (1, 2)
   assert program.controls[0][1].routing_xbar_outport[4] == 1
-  assert program.controls[0][1].fu_xbar_outport[0] == 1
+  assert program.controls[0][0].fu_xbar_outport[0] == 1
   assert {
     (item.target, item.input_index, item.count) for item in program.prologues
   } == {("fu", None, 2), ("routing", 0, 2), ("fu_routing", 0, 2)}
+
+
+def test_lowering_omits_tiles_without_committed_decisions():
+  design = VectorCgraDesign(rows=1, columns=2)
+  program = design.lower_mapping(mapping_for(design, (
+    {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+  )))
+  assert set(program.controls) == {0}
 
 
 def test_component_encoder_masks_bind_to_native_width_only_at_lowering():
@@ -353,21 +364,72 @@ def test_register_component_allocates_and_encodes_hold_locally():
   program = design.lower_mapping(mapping_for(design, (
     {
       "instance": "tile_0_0.registers",
-      "template": "routing_to_fu_bank0_hold2",
-      "time": 3,
+      "template": "fu_to_routing_bank0_hold0",
+      "time": 1,
     },
-  ), ii=3))
+  ), ii=4))
   write = program.controls[0][0]
-  read = program.controls[0][2]
-  assert write.write_reg_from[0] == 1
-  assert read.read_reg_towards[0] == 1
+  read = program.controls[0][1]
+  assert write.write_reg_from[0] == 2
+  assert read.read_reg_towards[0] == 2
   assert write.write_reg_idx[0] == read.read_reg_idx[0]
-  with pytest.raises(FabricError, match="delay 4 exceeds II 2"):
+  consecutive = design.lower_mapping(mapping_for(design, (
+    {
+      "instance": "tile_0_0.registers",
+      "template": "fu_to_routing_bank0_hold0",
+      "time": 1,
+    },
+    {
+      "instance": "tile_0_0.registers",
+      "template": "fu_to_routing_bank0_hold0",
+      "time": 2,
+    },
+  ), ii=4))
+  assert consecutive.controls[0][0].write_reg_from[0] == 2
+  assert consecutive.controls[0][1].read_reg_idx[0] != consecutive.controls[0][1].write_reg_idx[0]
+  with pytest.raises(FabricError, match="delay 2 reaches II 2"):
     design.lower_mapping(mapping_for(design, ({
       "instance": "tile_0_0.registers",
-      "template": "routing_to_fu_bank0_hold4",
-      "time": 0,
+      "template": "fu_to_routing_bank0_hold2",
+      "time": 1,
     },), ii=2))
+
+
+def test_fu_result_pipeline_captures_in_producer_control_step():
+  design = VectorCgraDesign(rows=1, columns=1, contexts=4)
+  program = design.lower_mapping(mapping_for(design, (
+    {
+      "instance": "tile_0_0.fu_routing",
+      "template": "in0_to_out4",
+      "time": 1,
+    },
+    {
+      "instance": "tile_0_0.registers",
+      "template": "fu_to_routing_bank0_hold0",
+      "time": 1,
+    },
+  ), ii=4))
+  producer = program.controls[0][0]
+  consumer = program.controls[0][1]
+  assert producer.fu_xbar_outport[4] == 1
+  assert producer.write_reg_from[0] == 2
+  assert consumer.read_reg_towards[0] == 2
+  assert producer.write_reg_idx[0] == consumer.read_reg_idx[0]
+
+  consecutive = design.lower_mapping(mapping_for(design, (
+    {
+      "instance": "tile_0_0.registers",
+      "template": "fu_to_routing_bank0_hold0",
+      "time": 1,
+    },
+    {
+      "instance": "tile_0_0.registers",
+      "template": "fu_to_routing_bank0_hold0",
+      "time": 2,
+    },
+  ), ii=4))
+  read_write = consecutive.controls[0][1]
+  assert read_write.read_reg_idx[0] != read_write.write_reg_idx[0]
 
 
 def test_native_field_conflict_is_rejected():
@@ -384,20 +446,17 @@ def test_native_field_conflict_is_rejected():
     )))
 
 
-def test_native_control_can_execute_while_capturing_unrelated_routing_input():
+def test_routing_input_storage_is_not_declared_without_nah_coupling():
   design = VectorCgraDesign(rows=1, columns=1)
-  program = design.lower_mapping(mapping_for(design, (
-    {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
-    {
-      "instance": "tile_0_0.registers",
-      "template": "routing_to_fu_bank2_hold1",
-      "time": 0,
-    },
-  )))
-  control = program.controls[0][0]
-  assert control.operation == OPCODES["ADD"]
-  assert control.write_reg_from[2] == 1
-  assert program.controls[0][1].read_reg_towards[2] == 1
+  register_type = next(
+    item["type"] for item in design.fabric_document()["instances"]
+    if item["id"] == "tile_0_0.registers"
+  )
+  templates = {
+    item["id"] for item in design.fabric_document()["types"][register_type]["templates"]
+  }
+  assert "routing_to_fu_bank0_bypass" in templates
+  assert not any(name.startswith("routing_to_fu_bank0_hold") for name in templates)
 
 
 def test_fingerprint_and_identifier_validation_precedes_native_encoding():
@@ -490,6 +549,26 @@ def test_component_declarations_match_composite_rtl_external_interfaces():
   assert tuple(pin for pin, _ in next(
     item for item in mul_add.spec.templates if item.id == "MUL_CONST_ADD"
   ).inputs) == ("in0", "in2", "imm_constValue")
+  comp = compute_contract("fu.single.CompRTL.CompRTL")
+  for operation in ("EQ_CONST", "NE_CONST"):
+    assert tuple(pin for pin, _ in next(
+      item for item in comp.spec.templates if item.id == operation
+    ).inputs) == ("in0", "imm_constValue")
+  for component in COMPONENT_OPERATIONS:
+    for template in compute_contract(component).spec.templates:
+      assert all(delay == 1 for _, delay in template.outputs)
+
+
+def test_fu_results_can_take_native_direct_or_registered_routes():
+  design = VectorCgraDesign(rows=2, columns=2)
+  pins = {
+    pin for net in design.fabric_document()["nets"] for pin in net["pins"]
+  }
+  for row in range(2):
+    for column in range(2):
+      prefix = f"tile_{column}_{row}.fu_routing"
+      assert all(f"{prefix}.out{direction}" in pins for direction in range(4))
+      assert all(f"{prefix}.out{4 + bank}" in pins for bank in range(4))
 
 
 def test_native_opcode_contract_matches_existing_rtl_constants():
@@ -628,6 +707,7 @@ def test_execution_count_includes_absolute_schedule_prologues():
   ), ii=2))
   assert program.execution_control_count() == 8
   assert program.execution_control_count(iterations=3) == 12
+  assert program.execution_control_count(iterations=3, drain=True) == 20
 
 
 def test_configuration_packets_include_component_sideband_commands():

@@ -109,8 +109,8 @@ class NativeProgram:
       for tile, words in self.controls.items()
     }
 
-  def execution_control_count(self, iterations=1):
-    """Native control steps needed for startup plus finite steady-state work."""
+  def execution_control_count(self, iterations=1, drain=False):
+    """Native control steps for startup, steady state, and optional drain."""
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
       raise ValueError("iterations must be a positive integer")
     schedule_steps = self.ii
@@ -125,7 +125,8 @@ class NativeProgram:
         default=schedule_steps,
       ),
     )
-    return schedule_steps + self.ii * (iterations - 1)
+    total = schedule_steps + self.ii * (iterations - 1)
+    return total + schedule_steps if drain else total
 
   def configuration_packets(self, IntraCgraPktType, CgraPayloadType, CtrlType):
     try:
@@ -211,7 +212,7 @@ class NativeProgram:
     return tuple(packets)
 
   def execution_packets(
-    self, IntraCgraPktType, CgraPayloadType, CtrlType, iterations=1,
+    self, IntraCgraPktType, CgraPayloadType, CtrlType, iterations=1, drain=False,
   ):
     """Return the complete native loader stream for a finite execution."""
     try:
@@ -225,7 +226,7 @@ class NativeProgram:
       IntraCgraPktType, CgraPayloadType, CtrlType,
     ))
     DataType = CgraPayloadType.get_field_type(kAttrData)
-    total_controls = self.execution_control_count(iterations)
+    total_controls = self.execution_control_count(iterations, drain=drain)
     for tile in sorted(self.controls):
       packets.append(IntraCgraPktType(
         dst=tile,

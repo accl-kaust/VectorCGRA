@@ -6,40 +6,63 @@ RTL construction, generic mapping, and native configuration. It emits
 fingerprint and identifiers, and lowers component decisions through the
 existing `CtrlType`/configuration-packet ABI.
 
+FU execution and crossbars handshake within a control step. Logical FU results
+become available at the next control decision. Directional channels declare
+symbolic waits because ready/valid backpressure can hold a produced token until
+a later consumer control; these waits need no native configuration. Routes may
+also use declared FU-result register holds, matching the native token protocol.
+Routing inputs remain combinational bypasses: native stored routing-input writes
+require the whole tile to execute `NAH`, a coupling not advertised as an
+independent route.
+
 Grail's package remains symbolic. Decision and I/O `time` values are absolute,
 zero-based logical cycles; binds are unmasked decimal strings. VectorCGRA
 requires `ii <= contexts`, folds decisions with `time % ii`, allocates register
 entries, masks semantic binds to its data width, and detects native field
 conflicts. It does not require context divisibility and does not replicate an
 II across unused physical contexts. Absolute start times become native FU and
-crossbar prologue counts. Register holds longer than one II are rejected because
-the static register selection cannot preserve multiple in-flight values.
+crossbar prologue counts. The packer rejects a selected hold at least as long
+as the mapped II: that would require iteration-varying register selection that
+the native static control word cannot encode.
 
 ```python
-from VectorCGRA.fabric import MappingPackage, VectorCgraDesign
+from VectorCGRA.fabric import MappingPackage, VectorCgraDesign, import_eir_dfg
 
 design = VectorCgraDesign(rows=2, columns=2, contexts=4)
 design.write_fabric("build/vectorcgra.fabric.json")
+
+dfg = import_eir_dfg("validation/test/fir_acceptance_test.yaml", native_ii=4)
+dfg.write("build/fir.dfg.json")
 
 mapping = MappingPackage.read("build/vectorcgra.mapping.json")
 program = design.lower_mapping(mapping)
 packed_words = program.packed_controls(CtrlType)
 packets = program.configuration_packets(IntraCgraPktType, CgraPayloadType, CtrlType)
 execution = program.execution_packets(
-    IntraCgraPktType, CgraPayloadType, CtrlType, iterations=1
+    IntraCgraPktType, CgraPayloadType, CtrlType,
+    iterations=8, drain=True,
 )
 ```
+
+`iterations` derives the finite execution length from the mapped absolute
+schedule and II; it does not change the configuration image. `drain=True`
+adds one schedule span for predicate-terminated pipelines, while the default
+executes exactly the requested unguarded iterations.
 
 Native RTL requires at least two contexts, FU inputs, FU outputs, and registers
 per bank because those dimensions directly define selector/address bit widths.
 
-The cross-repository gate maps real `ADD` and `GEP_2D` workloads, lowers the
-exact emitted JSON, and loads a two-`ADD`, II=2 mapping into the complete native
-`CgraRTL`. It compares that run with a hand-authored native II=2 control image;
-both produce 12 and 24, and their steady-state II delta is zero. The compact
-native image takes two control steps. Grail's absolute schedule spans eleven
-steps because it includes routing/register pipeline warm-up before the same
-II=2 steady state.
+`import_eir_dfg` recovers the logical graph from VectorCGRA's scheduled EIR:
+register and directional-port dependencies, immediate operands, native opcode
+aliases, and loop-carried distances. It writes producer-neutral `cgra-dfg/1`;
+the native II used to identify wrapped dependencies is not serialized into the
+logical graph.
+
+The cross-repository gate imports the repository's 4x4 FIR EIR, lets Grail
+search II=1 through the declared context capacity, lowers the exact emitted
+mapping, and runs the resulting packets in the complete native `CgraRTL`. The
+repository's existing hand-authored FIR II=4 RTL test is the native baseline.
+Both must return 2215; the gate reports native and Grail II.
 
 ```bash
 python3 fabric/integration_e2e.py --grail-dir ../Grail.jl

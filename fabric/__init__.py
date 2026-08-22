@@ -1,6 +1,7 @@
 """VectorCGRA hardware/mapping boundary."""
 
 from .design import VectorCgraDesign
+from .eir import EirDfg, EirDfgEdge, EirDfgNode, import_eir_dfg
 from .mapping import MAPPING_SCHEMA, MappingDecision, MappingIO, MappingPackage
 from .model import Allocation, ComponentSpec, FabricError, Resource, Template
 from .program import (
@@ -8,7 +9,8 @@ from .program import (
 )
 
 __all__ = (
-  "Allocation", "ComponentSpec", "ConstantRecord", "ControlWord", "FabricError",
-  "MAPPING_SCHEMA", "MappingDecision", "MappingIO", "MappingPackage", "NativeProgram",
-  "PrologueRecord", "Resource", "SidebandRecord", "Template", "VectorCgraDesign",
+  "Allocation", "ComponentSpec", "ConstantRecord", "ControlWord", "EirDfg",
+  "EirDfgEdge", "EirDfgNode", "FabricError", "MAPPING_SCHEMA", "MappingDecision",
+  "MappingIO", "MappingPackage", "NativeProgram", "PrologueRecord", "Resource",
+  "SidebandRecord", "Template", "VectorCgraDesign", "import_eir_dfg",
 )
