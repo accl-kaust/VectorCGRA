@@ -13,6 +13,10 @@
 
 VectorCGRA (vectorizable Coarse-Grained Reconfigurable Accelerator) generator is a parameterizable CGRA generator to generate synthesizable Verilog for different CGRAs based on user-specified configurations (e.g., CGRA size, type of the computing units in each tile, number of lanes for vectorization, communication connection, etc.).
 
+Grail integration is architecture-agnostic: VectorCGRA emits a generic fabric,
+then consumes Grail's symbolic mapping and owns native context/configuration
+folding. See [the mapping boundary](doc/fabric_mapping.md).
+
 Installation
 --------------------------------------------------------
 

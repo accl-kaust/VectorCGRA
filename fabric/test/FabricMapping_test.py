@@ -1,0 +1,657 @@
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from ..components import (
+  COMMANDS, COMPONENT_OPERATIONS, INTERNAL_COMPONENT_OWNERS, OPCODES,
+  assert_component_conformance, compute_contract, compute_spec, RtlFactory,
+)
+from ..mapping import MappingDecision
+from ..design import VectorCgraDesign
+from ..mapping import MappingPackage
+from ..model import FabricError
+
+
+def mapping_for(design, decisions=(), io=(), ii=2, **changes):
+  document = {
+    "schema": "cgra-mapping/1",
+    "fabric": design.fingerprint,
+    "ii": ii,
+    "contexts": design.contexts,
+    "decisions": list(decisions),
+    "io": list(io),
+    "provenance": {"generator": "Grail.emit_mapping/1", "dfg": "test"},
+  }
+  document.update(changes)
+  return document
+
+
+def test_mapping_reader_preserves_absolute_time_and_signed_semantic_binds():
+  design = VectorCgraDesign(rows=1, columns=1)
+  package = MappingPackage.from_dict(mapping_for(design, (
+    {
+      "instance": "tile_0_0.fu",
+      "template": "ADD_CONST",
+      "time": 9,
+      "binds": {"constValue": "-1"},
+    },
+  ), io=(
+    {"node": "result", "instance": "io_north_0_0_out", "time": 11, "direction": "output"},
+  )))
+  assert package.decisions[0].time == 9
+  assert package.decisions[0].binds == {"constValue": -1}
+  assert package.io[0].time == 11
+
+
+def test_mapping_reader_accepts_arbitrary_precision_binds():
+  design = VectorCgraDesign(rows=1, columns=1)
+  digits = "9" * 5000
+  package = MappingPackage.from_dict(mapping_for(design, ({
+    "instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 0,
+    "binds": {"constValue": "-" + digits},
+  },)))
+  value = package.decisions[0].binds["constValue"]
+  assert value < 0
+  assert (-value) % (10 ** 20) == (10 ** 20) - 1
+
+
+@pytest.mark.parametrize("change, message", (
+  ({"schema": "cgra-kernel/1"}, "unsupported mapping schema"),
+  ({"ii": 5}, "exceeds declared context capacity"),
+  ({"decisions": [{"instance": "x", "template": "y", "time": 0, "binds": {"v": 2}}]}, "decimal string"),
+))
+def test_mapping_reader_rejects_non_generic_or_lossy_input(change, message):
+  design = VectorCgraDesign(rows=1, columns=1)
+  with pytest.raises(FabricError, match=message):
+    MappingPackage.from_dict(mapping_for(design, **change))
+
+
+def test_fabric_is_deterministic_and_structural_changes_change_identity(tmp_path):
+  first = VectorCgraDesign(rows=1, columns=2, topology="Mesh")
+  twin = VectorCgraDesign(rows=1, columns=2, topology="Mesh")
+  diagonal = VectorCgraDesign(rows=1, columns=2, topology="KingMesh")
+  assert first.fingerprint == twin.fingerprint
+  assert first.fabric_document() == twin.fabric_document()
+  assert first.fingerprint != diagonal.fingerprint
+  assert first.fabric_document()["meta"]["context_count"] == 4
+  path = first.write_fabric(tmp_path / "vectorcgra.fabric.json")
+  assert json.loads(path.read_text())["meta"]["fingerprint"] == first.fingerprint
+
+
+def test_fabric_composes_only_data_plane_and_resolves_every_net_endpoint():
+  document = VectorCgraDesign(rows=2, columns=2).fabric_document()
+  instances = {item["id"]: document["types"][item["type"]] for item in document["instances"]}
+  assert all("controller" not in instance for instance in instances)
+  for net in document["nets"]:
+    for reference in net["pins"]:
+      instance, pin = reference.rsplit(".", 1)
+      assert instance in instances
+      resources = {item["id"] for item in instances[instance]["resources"]}
+      assert pin in resources
+  channel = instances["tile_0_0.channel_north"]
+  wire = channel["templates"][0]
+  assert wire["id"] == "wire"
+  assert wire["ins"] == [["in", 0]]
+  assert wire["outs"] == [["out", 0]]
+
+
+def test_fabric_exposes_only_native_io_and_memory_reachability():
+  design = VectorCgraDesign(rows=2, columns=2, topology="KingMesh")
+  document = design.fabric_document()
+  instances = {item["id"]: document["types"][item["type"]] for item in document["instances"]}
+  assert not any("northwest" in name and name.startswith("io_") for name in instances)
+  edge_templates = {item["id"] for item in instances["tile_0_1.fu"]["templates"]}
+  interior_templates = {item["id"] for item in instances["tile_1_1.fu"]["templates"]}
+  assert {"LD", "STR"} <= edge_templates
+  assert not ({"LD", "STR"} & interior_templates)
+  with pytest.raises(FabricError, match="has no template LD"):
+    design.lower_mapping(mapping_for(design, (
+      {"instance": "tile_1_1.fu", "template": "LD", "time": 0},
+    )))
+
+
+def test_rtl_factory_receives_design_owned_architecture_facts(monkeypatch):
+  captured = {}
+
+  def resolve(factory):
+    if factory.path == "cgra.CgraRTL.CgraRTL":
+      def construct(*args, **kwargs):
+        captured.update(kwargs)
+        return args
+      return construct
+    return factory.path
+
+  monkeypatch.setattr(RtlFactory, "resolve", resolve)
+  monkeypatch.setattr(VectorCgraDesign, "_validate_payload_type", lambda self, payload: None)
+  design = VectorCgraDesign(
+    rows=1, columns=2, contexts=3, num_fu_inputs=2, num_fu_outputs=2,
+    fu_components=("fu.single.AdderRTL.AdderRTL",),
+  )
+  design.rtl("payload")
+  assert captured["width"] == 2
+  assert captured["height"] == 1
+  assert captured["ctrl_mem_size"] == 3
+  assert captured["num_fu_inports"] == 2
+  assert captured["num_fu_outports"] == 2
+  assert captured["FuList"] == ["fu.single.AdderRTL.AdderRTL"]
+  with pytest.raises(FabricError, match="conflicts"):
+    design.rtl("payload", width=9)
+
+
+@pytest.mark.parametrize(
+  "name", ("contexts", "num_fu_inputs", "num_fu_outputs", "registers_per_bank"),
+)
+def test_design_rejects_native_zero_width_dimensions(name):
+  with pytest.raises(FabricError, match=f"{name} must be at least 2"):
+    VectorCgraDesign(**{name: 1})
+
+
+def test_streaming_component_selects_matching_rtl_and_fabric(monkeypatch):
+  captured = {}
+
+  def resolve(factory):
+    if factory.path == "cgra.CgraWithStreamingLoadRTL.CgraWithStreamingLoadRTL":
+      def construct(*args, **kwargs):
+        captured.update(kwargs)
+        return args
+      return construct
+    return factory.path
+
+  monkeypatch.setattr(RtlFactory, "resolve", resolve)
+  monkeypatch.setattr(VectorCgraDesign, "_validate_payload_type", lambda self, payload: None)
+  streaming = "fu.single.StreamingMemUnitRTL.StreamingMemUnitRTL"
+  design = VectorCgraDesign(rows=1, columns=1, fu_components=(streaming,))
+  design.rtl("payload")
+  assert captured["FuList"] == [streaming]
+  document = design.fabric_document()
+  routing_id = next(
+    instance["type"] for instance in document["instances"]
+    if instance["id"] == "tile_0_0.routing"
+  )
+  routing_type = document["types"][routing_id]
+  routing_inputs = [
+    resource for resource in routing_type["resources"]
+    if resource["id"].startswith("in")
+  ]
+  assert len(routing_inputs) == 4
+  with pytest.raises(FabricError, match="cannot mix"):
+    VectorCgraDesign(fu_components=(
+      streaming, "fu.single.MemUnitRTL.MemUnitRTL",
+    ))
+  with pytest.raises(FabricError, match="must not contain duplicates"):
+    VectorCgraDesign(fu_components=(streaming, streaming))
+
+
+def test_rtl_payload_must_match_design_native_control_shape():
+  pytest.importorskip("pymtl3")
+  try:
+    from ...lib.messages import mk_cgra_payload, mk_ctrl, mk_data
+  except (ImportError, ValueError):
+    from lib.messages import mk_cgra_payload, mk_ctrl, mk_data
+  from pymtl3 import clog2, mk_bits
+
+  design = VectorCgraDesign(
+    rows=1, columns=1, contexts=4, data_width=16,
+    num_fu_inputs=2, num_fu_outputs=2, registers_per_bank=8,
+    fu_components=("fu.single.AdderRTL.AdderRTL",),
+  )
+  ctrl = mk_ctrl(2, 2, 4, 4, 8, prefix="MappingCtrl")
+  matching = mk_cgra_payload(
+    mk_data(16, prefix="MappingData"), mk_bits(3), ctrl, mk_bits(clog2(4)),
+    prefix="MatchingMappingPayload",
+  )
+  design._validate_payload_type(matching)
+  wrong_data = mk_cgra_payload(
+    mk_data(32, prefix="WrongMappingData"), mk_bits(3), ctrl, mk_bits(clog2(4)),
+    prefix="WrongDataMappingPayload",
+  )
+  with pytest.raises(FabricError, match="data width 32 conflicts"):
+    design._validate_payload_type(wrong_data)
+  wrong_ctrl = mk_cgra_payload(
+    mk_data(16, prefix="OtherMappingData"), mk_bits(3),
+    mk_ctrl(4, 2, 4, 4, 8, prefix="WrongMappingCtrl"),
+    mk_bits(clog2(4)), prefix="WrongCtrlMappingPayload",
+  )
+  with pytest.raises(FabricError, match="fu_in length 4 conflicts"):
+    design._validate_payload_type(wrong_ctrl)
+
+
+def test_lowering_folds_absolute_decisions_without_replication():
+  design = VectorCgraDesign(rows=1, columns=1, contexts=4)
+  package = mapping_for(design, (
+    {"instance": "tile_0_0.fu", "template": "ADD", "time": 5},
+    {"instance": "tile_0_0.routing", "template": "in0_to_out4", "time": 5},
+    {"instance": "tile_0_0.fu_routing", "template": "in0_to_out0", "time": 5},
+  ))
+  program = design.lower_mapping(package)
+  assert len(program.controls[0]) == 2
+  assert program.context_capacity == 4
+  assert program.controls[0][1].operation == OPCODES["ADD"]
+  assert program.controls[0][1].fu_in[:2] == (1, 2)
+  assert program.controls[0][1].routing_xbar_outport[4] == 1
+  assert program.controls[0][1].fu_xbar_outport[0] == 1
+  assert {
+    (item.target, item.input_index, item.count) for item in program.prologues
+  } == {("fu", None, 2), ("routing", 0, 2), ("fu_routing", 0, 2)}
+
+
+def test_component_encoder_masks_bind_to_native_width_only_at_lowering():
+  design = VectorCgraDesign(rows=1, columns=1, data_width=16)
+  program = design.lower_mapping(mapping_for(design, (
+    {
+      "instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 0,
+      "binds": {"constValue": "-1"},
+    },
+  )))
+  assert program.constants[0].semantic_value == -1
+  assert program.constants[0].encoded_value == 0xFFFF
+
+
+@pytest.mark.parametrize(("component", "template", "binds", "expected"), (
+  (
+    "fu.single.GepRTL.GepRTL", "GEP_2D", {"stride": "-1"},
+    ((None, COMMANDS["GEP_STRIDE"], -1, 0xFFFF),),
+  ),
+  (
+    "fu.single.LoopCounterRTL.LoopCounterRTL", "LOOP_COUNT",
+    {"loopLower": "2", "loopUpper": "9", "loopStep": "3"},
+    (
+      (1, COMMANDS["LOOP_LOWER"], 2, 2),
+      (1, COMMANDS["LOOP_UPPER"], 9, 9),
+      (1, COMMANDS["LOOP_STEP"], 3, 3),
+    ),
+  ),
+  (
+    "fu.single.StreamingMemUnitRTL.StreamingMemUnitRTL", "STREAM_LD",
+    {"streamStart": "4", "streamStride": "8", "streamEnd": "36"},
+    (
+      (None, COMMANDS["STREAM_START"], 4, 4),
+      (None, COMMANDS["STREAM_STRIDE"], 8, 8),
+      (None, COMMANDS["STREAM_END"], 36, 36),
+    ),
+  ),
+))
+def test_component_owned_sideband_bind_lowering(component, template, binds, expected):
+  design = VectorCgraDesign(
+    rows=1, columns=1, data_width=16, fu_components=(component,),
+  )
+  program = design.lower_mapping(mapping_for(design, (
+    {
+      "instance": "tile_0_0.fu", "template": template, "time": 3,
+      "binds": binds,
+    },
+  )))
+  assert tuple(
+    (item.slot, item.command, item.semantic_value, item.encoded_value)
+    for item in program.sidebands
+  ) == expected
+
+
+def test_gep_2d_const_owns_constant_and_stride_encodings():
+  component = "fu.single.GepRTL.GepRTL"
+  design = VectorCgraDesign(
+    rows=1, columns=1, data_width=16, fu_components=(component,),
+  )
+  program = design.lower_mapping(mapping_for(design, (
+    {
+      "instance": "tile_0_0.fu", "template": "GEP_2D_CONST", "time": 0,
+      "binds": {"constValue": "65537", "stride": "-2"},
+    },
+  )))
+  assert (
+    program.constants[0].semantic_value, program.constants[0].encoded_value
+  ) == (65537, 1)
+  assert (
+    program.sidebands[0].semantic_value, program.sidebands[0].encoded_value
+  ) == (-2, 0xFFFE)
+
+
+def test_tile_global_sideband_state_rejects_incompatible_contexts():
+  component = "fu.single.GepRTL.GepRTL"
+  design = VectorCgraDesign(rows=1, columns=1, fu_components=(component,))
+  with pytest.raises(FabricError, match="tile-global state"):
+    design.lower_mapping(mapping_for(design, (
+      {
+        "instance": "tile_0_0.fu", "template": "GEP_2D", "time": 0,
+        "binds": {"stride": "4"},
+      },
+      {
+        "instance": "tile_0_0.fu", "template": "GEP_2D", "time": 1,
+        "binds": {"stride": "8"},
+      },
+    )))
+
+
+def test_constants_follow_execution_order_per_tile():
+  design = VectorCgraDesign(rows=1, columns=2)
+  program = design.lower_mapping(mapping_for(design, (
+    {"instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 5,
+     "binds": {"constValue": "31"}},
+    {"instance": "tile_1_0.fu", "template": "ADD_CONST", "time": 4,
+     "binds": {"constValue": "40"}},
+    {"instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 4,
+     "binds": {"constValue": "30"}},
+  )))
+  assert [(item.tile, item.time) for item in program.constants] == [(0, 4), (0, 5), (1, 4)]
+
+
+def test_staggered_constant_prologues_are_rejected():
+  design = VectorCgraDesign(rows=1, columns=1)
+  with pytest.raises(FabricError, match="staggered constant prologues"):
+    design.lower_mapping(mapping_for(design, (
+      {"instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 3,
+       "binds": {"constValue": "31"}},
+      {"instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 4,
+       "binds": {"constValue": "40"}},
+    )))
+
+
+def test_register_component_allocates_and_encodes_hold_locally():
+  design = VectorCgraDesign(rows=1, columns=1, contexts=4, registers_per_bank=2)
+  program = design.lower_mapping(mapping_for(design, (
+    {
+      "instance": "tile_0_0.registers",
+      "template": "routing_to_fu_bank0_hold2",
+      "time": 3,
+    },
+  ), ii=3))
+  write = program.controls[0][0]
+  read = program.controls[0][2]
+  assert write.write_reg_from[0] == 1
+  assert read.read_reg_towards[0] == 1
+  assert write.write_reg_idx[0] == read.read_reg_idx[0]
+  with pytest.raises(FabricError, match="delay 4 exceeds II 2"):
+    design.lower_mapping(mapping_for(design, ({
+      "instance": "tile_0_0.registers",
+      "template": "routing_to_fu_bank0_hold4",
+      "time": 0,
+    },), ii=2))
+
+
+def test_native_field_conflict_is_rejected():
+  design = VectorCgraDesign(rows=1, columns=1)
+  with pytest.raises(FabricError, match="conflicting writes"):
+    design.lower_mapping(mapping_for(design, (
+      {"instance": "tile_0_0.routing", "template": "in0_to_out4", "time": 0},
+      {"instance": "tile_0_0.routing", "template": "in1_to_out4", "time": 0},
+    )))
+  with pytest.raises(FabricError, match="multiple execution decisions"):
+    design.lower_mapping(mapping_for(design, (
+      {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+      {"instance": "tile_0_0.fu", "template": "ADD", "time": 2},
+    )))
+  with pytest.raises(FabricError, match="routing register write cannot share"):
+    design.lower_mapping(mapping_for(design, (
+      {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+      {
+        "instance": "tile_0_0.registers",
+        "template": "routing_to_fu_bank2_hold1",
+        "time": 0,
+      },
+    )))
+
+
+def test_fingerprint_and_identifier_validation_precedes_native_encoding():
+  design = VectorCgraDesign(rows=1, columns=1)
+  with pytest.raises(FabricError, match="does not match"):
+    design.lower_mapping(mapping_for(design, fabric="sha256:" + "0" * 64))
+  with pytest.raises(FabricError, match="unknown instance"):
+    design.lower_mapping(mapping_for(design, (
+      {"instance": "tile_9_9.fu", "template": "ADD", "time": 0},
+    )))
+
+
+def test_io_binding_uses_pad_ids_and_preserves_absolute_time():
+  design = VectorCgraDesign(rows=1, columns=1)
+  io = ({"node": "a", "instance": "io_north_0_0_in", "time": 7, "direction": "input"},)
+  program = design.lower_mapping(mapping_for(design, io=io))
+  assert program.io[0].instance == "io_north_0_0_in"
+  assert program.io[0].time == 7
+  with pytest.raises(FabricError, match="non-input pad"):
+    design.lower_mapping(mapping_for(design, io=(
+      {"node": "a", "instance": "tile_0_0.fu", "time": 7, "direction": "input"},
+    )))
+
+
+def test_all_fu_components_have_declared_operations_and_native_encodings():
+  assert assert_component_conformance()
+  assert COMPONENT_OPERATIONS
+  assert all(operation in OPCODES for operations in COMPONENT_OPERATIONS.values() for operation in operations)
+  root = Path(__file__).parents[2]
+  for path, operations in COMPONENT_OPERATIONS.items():
+    source = root.joinpath(*path.split(".")[:-1]).with_suffix(".py")
+    assert source.is_file(), path
+    declared = set(re.findall(r"OPT_([A-Z0-9_]+)", source.read_text()))
+    assert set(operations) <= declared
+    if not operations:
+      continue
+    operation = operations[0]
+    contract = compute_contract(path)
+    template = next(item for item in contract.spec.templates if item.id == operation)
+    bind_names = set(template.binds) | {bind for _, bind in template.immediates}
+    encoded = contract.encode((
+      MappingDecision("fu", operation, 5, {name: 0 for name in bind_names}),
+    ), 2, 4)
+    assert encoded.fragments[0][0] == 1
+    assert encoded.fragments[0][1]["operation"] == OPCODES[operation]
+
+
+def test_component_declarations_match_composite_rtl_external_interfaces():
+  assert len(compute_contract("fu.double.PrlMulAdderRTL.PrlMulAdderRTL").spec.templates[0].inputs) == 4
+  assert len(compute_contract("fu.double.PrlMulAdderRTL.PrlMulAdderRTL").spec.templates[0].outputs) == 2
+  assert len(compute_contract("fu.single.LoopControlRTL.LoopControlRTL").spec.templates[0].inputs) == 4
+  assert len(compute_contract("fu.single.LoopControlRTL.LoopControlRTL").spec.templates[0].outputs) == 2
+  four = compute_contract("fu.quadra.FourIncCmpNotGrantRTL.FourIncCmpNotGrantRTL")
+  assert len([
+    pin for pin, _ in four.spec.templates[0].inputs if pin.startswith("in")
+  ]) == 4
+  assert len(four.spec.templates[0].outputs) == 2
+  assert INTERNAL_COMPONENT_OWNERS == {
+    "fu.vector.VectorAdderRTL.VectorAdderRTL":
+      "fu.vector.VectorAdderComboRTL.VectorAdderComboRTL",
+    "fu.vector.VectorMulRTL.VectorMulRTL":
+      "fu.vector.VectorMulComboRTL.VectorMulComboRTL",
+  }
+  root = Path(__file__).parents[2]
+  for component, owner in INTERNAL_COMPONENT_OWNERS.items():
+    component_name = component.rsplit(".", 1)[1]
+    owner_source = root.joinpath(*owner.split(".")[:-1]).with_suffix(".py")
+    assert f"{component_name}(" in owner_source.read_text()
+  with pytest.raises(FabricError, match="ambiguous MUL_ADD"):
+    compute_spec((
+      "fu.double.PrlMulAdderRTL.PrlMulAdderRTL",
+      "fu.double.SeqMulAdderRTL.SeqMulAdderRTL",
+    ), 32, 4, 2)
+  with pytest.raises(FabricError, match="ambiguous DIV"):
+    compute_spec((
+      "fu.single.DivRTL.DivRTL",
+      "fu.single.ExclusiveDivRTL.ExclusiveDivRTL",
+    ), 32, 4, 2)
+  gep = compute_contract("fu.single.GepRTL.GepRTL")
+  assert {item.id for item in gep.spec.templates} == {
+    "GEP", "GEP_2D", "GEP_2D_CONST", "GEP_CONST",
+  }
+  assert {item.id for item in compute_contract(
+    "fu.single.LoopCounterRTL.LoopCounterRTL"
+  ).spec.templates} == {"LOOP_COUNT", "LOOP_DELIVERY"}
+  assert {item.id for item in compute_contract(
+    "fu.single.StreamingMemUnitRTL.StreamingMemUnitRTL"
+  ).spec.templates} == {"STREAM_LD"}
+  mul_add = compute_contract("fu.double.SeqMulAdderRTL.SeqMulAdderRTL")
+  assert tuple(pin for pin, _ in next(
+    item for item in mul_add.spec.templates if item.id == "MUL_CONST_ADD"
+  ).inputs) == ("in0", "in2", "imm_constValue")
+
+
+def test_native_opcode_contract_matches_existing_rtl_constants():
+  pytest.importorskip("pymtl3")
+  try:
+    from ...lib import opt_type
+  except (ImportError, ValueError):
+    from lib import opt_type
+  for operation, value in OPCODES.items():
+    assert int(getattr(opt_type, "OPT_" + operation)) == value
+  try:
+    from ...lib import cmd_type
+  except (ImportError, ValueError):
+    from lib import cmd_type
+  command_symbols = {
+    "STREAM_START": "CMD_CONFIG_STREAMING_LD_START_ADDR",
+    "STREAM_STRIDE": "CMD_CONFIG_STREAMING_LD_STRIDE",
+    "STREAM_END": "CMD_CONFIG_STREAMING_LD_END_ADDR",
+    "LOOP_LOWER": "CMD_CONFIG_LOOP_LOWER",
+    "LOOP_UPPER": "CMD_CONFIG_LOOP_UPPER",
+    "LOOP_STEP": "CMD_CONFIG_LOOP_STEP",
+    "GEP_STRIDE": "CMD_CONFIG_GEP_STRIDE",
+  }
+  for command, symbol in command_symbols.items():
+    assert int(getattr(cmd_type, symbol)) == COMMANDS[command]
+
+
+def test_native_control_word_uses_existing_ctrl_bitstream_type():
+  pytest.importorskip("pymtl3")
+  try:
+    from ...lib.messages import mk_ctrl
+  except (ImportError, ValueError):
+    from lib.messages import mk_ctrl
+
+  design = VectorCgraDesign(rows=1, columns=1)
+  program = design.lower_mapping(mapping_for(design, (
+    {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+  )))
+  CtrlType = mk_ctrl(4, 2, 4, 4, 8)
+  words = program.packed_controls(CtrlType)
+  from pymtl3 import mk_bits
+  decoded = CtrlType.from_bits(mk_bits(CtrlType.nbits)(words[0][0]))
+  assert int(decoded.operation) == OPCODES["ADD"]
+
+
+def test_configuration_packets_include_native_prologues():
+  pytest.importorskip("pymtl3")
+  try:
+    from ...lib.cmd_type import (
+      CMD_CONFIG_PROLOGUE_FU, CMD_CONFIG_PROLOGUE_FU_CROSSBAR,
+      CMD_CONFIG_PROLOGUE_ROUTING_CROSSBAR,
+    )
+    from ...lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
+  except (ImportError, ValueError):
+    from lib.cmd_type import (
+      CMD_CONFIG_PROLOGUE_FU, CMD_CONFIG_PROLOGUE_FU_CROSSBAR,
+      CMD_CONFIG_PROLOGUE_ROUTING_CROSSBAR,
+    )
+    from lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
+  from pymtl3 import clog2, mk_bits
+
+  design = VectorCgraDesign(rows=1, columns=1)
+  program = design.lower_mapping(mapping_for(design, (
+    {"instance": "tile_0_0.fu", "template": "ADD", "time": 3},
+    {"instance": "tile_0_0.routing", "template": "in2_to_out0", "time": 3},
+    {"instance": "tile_0_0.fu_routing", "template": "in1_to_out1", "time": 3},
+  ), ii=2))
+  DataType = mk_data(32, 1)
+  CtrlType = mk_ctrl(4, 2, 4, 4, 8)
+  CgraPayloadType = mk_cgra_payload(
+    DataType, mk_bits(clog2(8)), CtrlType, mk_bits(clog2(design.contexts))
+  )
+  IntraCgraPktType = mk_intra_cgra_pkt(1, 1, 1, CgraPayloadType)
+  packets = program.configuration_packets(IntraCgraPktType, CgraPayloadType, CtrlType)
+  prologues = [
+    packet.payload for packet in packets if int(packet.payload.cmd) in (
+      CMD_CONFIG_PROLOGUE_FU,
+      CMD_CONFIG_PROLOGUE_FU_CROSSBAR,
+      CMD_CONFIG_PROLOGUE_ROUTING_CROSSBAR,
+    )
+  ]
+  assert len(prologues) == 3
+  assert {int(payload.data.payload) for payload in prologues} == {1}
+  routing = next(
+    payload for payload in prologues
+    if int(payload.cmd) == CMD_CONFIG_PROLOGUE_ROUTING_CROSSBAR
+  )
+  fu_routing = next(
+    payload for payload in prologues
+    if int(payload.cmd) == CMD_CONFIG_PROLOGUE_FU_CROSSBAR
+  )
+  assert int(routing.ctrl.routing_xbar_outport[0]) == 3
+  assert int(fu_routing.ctrl.fu_xbar_outport[0]) == 1
+
+
+def test_configuration_packets_include_component_sideband_commands():
+  pytest.importorskip("pymtl3")
+  try:
+    from ...lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
+  except (ImportError, ValueError):
+    from lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
+  from pymtl3 import clog2, mk_bits
+
+  design = VectorCgraDesign(
+    rows=1, columns=1, data_width=16, num_fu_inputs=3, num_fu_outputs=2,
+    fu_components=("fu.single.GepRTL.GepRTL",),
+  )
+  program = design.lower_mapping(mapping_for(design, (
+    {
+      "instance": "tile_0_0.fu", "template": "GEP_2D", "time": 3,
+      "binds": {"stride": "-2"},
+    },
+  )))
+  DataType = mk_data(16, 1)
+  CtrlType = mk_ctrl(3, 2, 4, 4, 8)
+  CgraPayloadType = mk_cgra_payload(
+    DataType, mk_bits(clog2(8)), CtrlType, mk_bits(clog2(design.contexts))
+  )
+  IntraCgraPktType = mk_intra_cgra_pkt(1, 1, 1, CgraPayloadType)
+  packets = program.configuration_packets(IntraCgraPktType, CgraPayloadType, CtrlType)
+  stride = next(
+    packet.payload for packet in packets
+    if int(packet.payload.cmd) == COMMANDS["GEP_STRIDE"]
+  )
+  assert int(stride.ctrl_addr) == 0
+  assert int(stride.data.payload) == 0xFFFE
+
+
+def test_generic_mapping_drives_existing_adder_rtl_simulation():
+  pytest.importorskip("pymtl3")
+  try:
+    from ...fu.single.AdderRTL import AdderRTL
+    from ...fu.single.test.AdderRTL_test import TestHarness, run_sim
+    from ...lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
+  except (ImportError, ValueError):
+    from fu.single.AdderRTL import AdderRTL
+    from fu.single.test.AdderRTL_test import TestHarness, run_sim
+    from lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
+  from pymtl3 import clog2, mk_bits
+
+  design = VectorCgraDesign(
+    rows=1,
+    columns=1,
+    data_width=16,
+    num_fu_inputs=2,
+    num_fu_outputs=2,
+    fu_components=("fu.single.AdderRTL.AdderRTL",),
+  )
+  program = design.lower_mapping(mapping_for(design, (
+    {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+  ), ii=1))
+  DataType = mk_data(16, 1)
+  CtrlType = mk_ctrl(2, 2, 4, 4, 8)
+  DataAddrType = mk_bits(clog2(8))
+  CtrlAddrType = mk_bits(clog2(design.contexts))
+  CgraPayloadType = mk_cgra_payload(DataType, DataAddrType, CtrlType, CtrlAddrType)
+  IntraCgraPktType = mk_intra_cgra_pkt(1, 1, 1, CgraPayloadType)
+  harness = TestHarness(
+    AdderRTL,
+    IntraCgraPktType,
+    DataType,
+    CtrlType,
+    2,
+    2,
+    8,
+    [DataType(7, 1)],
+    [DataType(5, 1)],
+    [DataType(0, 1)],
+    [program.controls[0][0].to_ctrl(CtrlType)],
+    [DataType(12, 1)],
+  )
+  run_sim(harness)
