@@ -382,15 +382,22 @@ def test_native_field_conflict_is_rejected():
       {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
       {"instance": "tile_0_0.fu", "template": "ADD", "time": 2},
     )))
-  with pytest.raises(FabricError, match="routing register write cannot share"):
-    design.lower_mapping(mapping_for(design, (
-      {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
-      {
-        "instance": "tile_0_0.registers",
-        "template": "routing_to_fu_bank2_hold1",
-        "time": 0,
-      },
-    )))
+
+
+def test_native_control_can_execute_while_capturing_unrelated_routing_input():
+  design = VectorCgraDesign(rows=1, columns=1)
+  program = design.lower_mapping(mapping_for(design, (
+    {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+    {
+      "instance": "tile_0_0.registers",
+      "template": "routing_to_fu_bank2_hold1",
+      "time": 0,
+    },
+  )))
+  control = program.controls[0][0]
+  assert control.operation == OPCODES["ADD"]
+  assert control.write_reg_from[2] == 1
+  assert program.controls[0][1].read_reg_towards[2] == 1
 
 
 def test_fingerprint_and_identifier_validation_precedes_native_encoding():
@@ -576,6 +583,51 @@ def test_configuration_packets_include_native_prologues():
   )
   assert int(routing.ctrl.routing_xbar_outport[0]) == 3
   assert int(fu_routing.ctrl.fu_xbar_outport[0]) == 1
+
+
+def test_execution_packets_add_native_total_count_and_launch():
+  pytest.importorskip("pymtl3")
+  try:
+    from ...lib.cmd_type import CMD_CONFIG_TOTAL_CTRL_COUNT, CMD_LAUNCH
+    from ...lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
+  except (ImportError, ValueError):
+    from lib.cmd_type import CMD_CONFIG_TOTAL_CTRL_COUNT, CMD_LAUNCH
+    from lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
+  from pymtl3 import clog2, mk_bits
+
+  design = VectorCgraDesign(rows=1, columns=1)
+  program = design.lower_mapping(mapping_for(design, (
+    {"instance": "tile_0_0.fu", "template": "ADD", "time": 1},
+  ), ii=2))
+  DataType = mk_data(32, 1)
+  CtrlType = mk_ctrl(4, 2, 4, 4, 8)
+  CgraPayloadType = mk_cgra_payload(
+    DataType, mk_bits(clog2(8)), CtrlType, mk_bits(clog2(design.contexts))
+  )
+  IntraCgraPktType = mk_intra_cgra_pkt(1, 1, 1, CgraPayloadType)
+  packets = program.execution_packets(
+    IntraCgraPktType, CgraPayloadType, CtrlType, iterations=3,
+  )
+  total = next(
+    packet.payload for packet in packets
+    if int(packet.payload.cmd) == CMD_CONFIG_TOTAL_CTRL_COUNT
+  )
+  assert int(total.data.payload) == 6
+  assert int(packets[-1].payload.cmd) == CMD_LAUNCH
+  with pytest.raises(ValueError, match="positive integer"):
+    program.execution_packets(IntraCgraPktType, CgraPayloadType, CtrlType, 0)
+
+
+def test_execution_count_includes_absolute_schedule_prologues():
+  design = VectorCgraDesign(rows=1, columns=1)
+  program = design.lower_mapping(mapping_for(design, (
+    {"instance": "tile_0_0.fu", "template": "ADD", "time": 5},
+  ), io=(
+    {"node": "result", "instance": "io_north_0_0_out", "time": 7,
+     "direction": "output"},
+  ), ii=2))
+  assert program.execution_control_count() == 8
+  assert program.execution_control_count(iterations=3) == 12
 
 
 def test_configuration_packets_include_component_sideband_commands():

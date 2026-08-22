@@ -500,16 +500,6 @@ class VectorCgraDesign:
         raise FabricError(f"I/O node {io.node} targets non-{io.direction} pad {io.instance}")
     for tile, slots in claims.items():
       for slot, assigned in enumerate(slots):
-        operation = assigned.get(("operation", None), 1)
-        routing_writes = (
-          value for (field, _), value in assigned.items()
-          if field == "write_reg_from"
-        )
-        if operation != 1 and any(value == 1 for value in routing_writes):
-          raise FabricError(
-            f"tile {tile} slot {slot}: routing register write cannot share "
-            "a native slot with FU execution"
-          )
         fields = {}
         for (field, index), value in assigned.items():
           if index is None:

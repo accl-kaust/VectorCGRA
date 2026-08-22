@@ -25,14 +25,21 @@ mapping = MappingPackage.read("build/vectorcgra.mapping.json")
 program = design.lower_mapping(mapping)
 packed_words = program.packed_controls(CtrlType)
 packets = program.configuration_packets(IntraCgraPktType, CgraPayloadType, CtrlType)
+execution = program.execution_packets(
+    IntraCgraPktType, CgraPayloadType, CtrlType, iterations=1
+)
 ```
 
 Native RTL requires at least two contexts, FU inputs, FU outputs, and registers
 per bank because those dimensions directly define selector/address bit widths.
 
-The non-empty cross-repository gate generates a 1x1 fabric, maps two inputs
-through `ADD` to one output in Grail, lowers the exact emitted JSON, and runs
-the resulting native control word through the existing Adder RTL simulator:
+The cross-repository gate maps real `ADD` and `GEP_2D` workloads, lowers the
+exact emitted JSON, and loads a two-`ADD`, II=2 mapping into the complete native
+`CgraRTL`. It compares that run with a hand-authored native II=2 control image;
+both produce 12 and 24, and their steady-state II delta is zero. The compact
+native image takes two control steps. Grail's absolute schedule spans eleven
+steps because it includes routing/register pipeline warm-up before the same
+II=2 steady state.
 
 ```bash
 python3 fabric/integration_e2e.py --grail-dir ../Grail.jl

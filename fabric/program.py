@@ -109,6 +109,24 @@ class NativeProgram:
       for tile, words in self.controls.items()
     }
 
+  def execution_control_count(self, iterations=1):
+    """Native control steps needed for startup plus finite steady-state work."""
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
+      raise ValueError("iterations must be a positive integer")
+    schedule_steps = self.ii
+    schedule_steps = max(
+      schedule_steps,
+      max((io.time + 1 for io in self.io), default=schedule_steps),
+    )
+    schedule_steps = max(
+      schedule_steps,
+      max(
+        (record.slot + record.count * self.ii + 1 for record in self.prologues),
+        default=schedule_steps,
+      ),
+    )
+    return schedule_steps + self.ii * (iterations - 1)
+
   def configuration_packets(self, IntraCgraPktType, CgraPayloadType, CtrlType):
     try:
       from ..lib.cmd_type import (
@@ -189,5 +207,36 @@ class NativeProgram:
           ctrl=control.to_ctrl(CtrlType),
           data=DataType(record.count, 1),
         ),
+      ))
+    return tuple(packets)
+
+  def execution_packets(
+    self, IntraCgraPktType, CgraPayloadType, CtrlType, iterations=1,
+  ):
+    """Return the complete native loader stream for a finite execution."""
+    try:
+      from ..lib.cmd_type import CMD_CONFIG_TOTAL_CTRL_COUNT, CMD_LAUNCH
+      from ..lib.util.data_struct_attr import kAttrData
+    except (ImportError, ValueError):
+      from lib.cmd_type import CMD_CONFIG_TOTAL_CTRL_COUNT, CMD_LAUNCH
+      from lib.util.data_struct_attr import kAttrData
+
+    packets = list(self.configuration_packets(
+      IntraCgraPktType, CgraPayloadType, CtrlType,
+    ))
+    DataType = CgraPayloadType.get_field_type(kAttrData)
+    total_controls = self.execution_control_count(iterations)
+    for tile in sorted(self.controls):
+      packets.append(IntraCgraPktType(
+        dst=tile,
+        payload=CgraPayloadType(
+          CMD_CONFIG_TOTAL_CTRL_COUNT,
+          data=DataType(total_controls, 1),
+        ),
+      ))
+    for tile in sorted(self.controls):
+      packets.append(IntraCgraPktType(
+        dst=tile,
+        payload=CgraPayloadType(CMD_LAUNCH),
       ))
     return tuple(packets)
