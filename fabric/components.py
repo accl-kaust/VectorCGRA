@@ -48,7 +48,6 @@ COMMANDS = {
   "LOOP_LOWER": 28,
   "LOOP_UPPER": 29,
   "LOOP_STEP": 30,
-  "GEP_STRIDE": 43,
 }
 
 
@@ -66,7 +65,7 @@ COMPONENT_OPERATIONS = {
   "fu.single.DivRTL.DivRTL": ("DIV", "DIV_CONST"),
   "fu.single.ExclusiveDivRTL.ExclusiveDivRTL": ("DIV", "REM"),
   "fu.single.ExtractPredicateRTL.ExtractPredicateRTL": ("EXTRACT_PREDICATE",),
-  "fu.single.GepRTL.GepRTL": ("GEP", "GEP_2D", "GEP_2D_CONST", "GEP_3", "GEP_CONST"),
+  "fu.single.GepRTL.GepRTL": ("GEP", "GEP_CONST"),
   "fu.single.GrantRTL.GrantRTL": ("GRT_ALWAYS", "GRT_ONCE", "GRT_PRED"),
   "fu.single.InclusiveDivRTL.InclusiveDivRTL": ("DIV_INCLUSIVE_END", "DIV_INCLUSIVE_START", "REM_INCLUSIVE_END", "REM_INCLUSIVE_START"),
   "fu.single.LogicRTL.LogicRTL": ("AND", "BIT_NOT", "NOT", "OR", "XOR"),
@@ -75,7 +74,7 @@ COMPONENT_OPERATIONS = {
   "fu.single.MemUnitRTL.MemUnitRTL": ("ADD_CONST_LD", "LD", "LD_CONST", "STR", "STR_CONST"),
   "fu.single.MulRTL.MulRTL": ("MUL", "MUL_CONST"),
   "fu.single.NahRTL.NahRTL": ("NAH",),
-  "fu.single.PhiRTL.PhiRTL": ("PHI", "PHI_3", "PHI_CONST", "PHI_START"),
+  "fu.single.PhiRTL.PhiRTL": ("PHI", "PHI_CONST", "PHI_START"),
   "fu.single.RetRTL.RetRTL": ("RET", "RET_VOID"),
   "fu.single.SelRTL.SelRTL": ("SEL",),
   "fu.single.ShifterRTL.ShifterRTL": ("LLS", "LRS"),
@@ -128,7 +127,7 @@ ONE_INPUT = {
   "VEC_ADD_CONST", "VEC_ADD_CONST_COMBINED", "VEC_INC", "VEC_INC_COMBINED",
   "VEC_SUB_CONST", "VEC_SUB_CONST_COMBINED",
 }
-THREE_INPUT = {"GEP_2D", "GEP_3", "MUL_ADD", "MUL_SUB", "PHI_3", "SEL"}
+THREE_INPUT = {"MUL_ADD", "MUL_SUB", "SEL"}
 FOUR_INPUT = {"LOOP_CONTROL", "MUL_ADD_LLS", "MUL_SUB_LLS", "MUL_SUB_LRS"}
 NO_OUTPUT = {"NAH", "RET", "RET_VOID", "STR", "STR_CONST"}
 COMMUTATIVE = {"ADD", "AND", "EQ", "MUL", "NE", "OR", "XOR", "FADD", "FMUL"}
@@ -148,7 +147,6 @@ SEMANTIC_OPERATION = {
   "FADD_CONST": "FADD",
   "FMUL_CONST": "FMUL",
   "GEP_CONST": "GEP",
-  "GEP_3": "GEP",
   "GRT_ONCE_CONST": "GRT_ONCE",
   "GTE_CONST": "GTE",
   "GT_CONST": "GT",
@@ -159,7 +157,6 @@ SEMANTIC_OPERATION = {
   "NE_CONST": "NE",
   "OR_CONST": "OR",
   "PHI_CONST": "PHI",
-  "PHI_3": "PHI",
   "REM_CONST": "REM",
   "STR_CONST": "STR",
   "SUB_CONST": "SUB",
@@ -169,10 +166,7 @@ SEMANTIC_OPERATION = {
 # Template variants may reuse an existing native operation while exposing a
 # different semantic arity to Grail. Only this component boundary names the
 # reused VectorCGRA opcode.
-NATIVE_OPERATION = {
-  "GEP_3": "GEP_2D",
-  "PHI_3": "PHI",
-}
+NATIVE_OPERATION = {}
 
 
 # Composite RTL can assign a different external interface to a native opcode.
@@ -246,15 +240,6 @@ class ComponentEncoding:
 def _native_bindings(operation):
   if operation == "CONST":
     return ("constValue",), ()
-  if operation == "GEP_3":
-    return (), (("imm_stride", "stride"),)
-  if operation == "GEP_2D":
-    return (), (("imm_stride", "stride"),)
-  if operation == "GEP_2D_CONST":
-    return (), (
-      ("imm_constValue", "constValue"),
-      ("imm_stride", "stride"),
-    )
   if operation == "LOOP_COUNT":
     names = ("loopLower", "loopUpper", "loopStep")
   elif operation == "STREAM_LD":
@@ -339,9 +324,6 @@ def compute_spec(components: Iterable[str], data_width: int, num_inputs: int, nu
 
 
 _SIDEBAND_BINDS = {
-  "GEP_3": (("stride", "GEP_STRIDE", False),),
-  "GEP_2D": (("stride", "GEP_STRIDE", False),),
-  "GEP_2D_CONST": (("stride", "GEP_STRIDE", False),),
   "LOOP_COUNT": (
     ("loopLower", "LOOP_LOWER", True),
     ("loopUpper", "LOOP_UPPER", True),

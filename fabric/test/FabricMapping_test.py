@@ -207,6 +207,20 @@ def test_streaming_component_selects_matching_rtl_and_fabric(monkeypatch):
     ))
   with pytest.raises(FabricError, match="must not contain duplicates"):
     VectorCgraDesign(fu_components=(streaming, streaming))
+  with pytest.raises(FabricError, match="cannot load LoopCounterRTL"):
+    VectorCgraDesign(fu_components=(
+      streaming, "fu.single.LoopCounterRTL.LoopCounterRTL",
+    ))
+
+
+def test_design_rejects_fixed_width_float_components_at_other_widths():
+  for component in (
+    "fu.float.FpAddRTL.FpAddRTL", "fu.float.FpMulRTL.FpMulRTL",
+  ):
+    with pytest.raises(FabricError, match="requires data_width=32"):
+      VectorCgraDesign(data_width=16, fu_components=(component,))
+  with pytest.raises(FabricError, match="requires data_width=32"):
+    VectorCgraDesign(data_width=16)
 
 
 def test_rtl_payload_must_match_design_native_control_shape():
@@ -271,7 +285,10 @@ def test_lowering_omits_tiles_without_committed_decisions():
 
 
 def test_component_encoder_masks_bind_to_native_width_only_at_lowering():
-  design = VectorCgraDesign(rows=1, columns=1, data_width=16)
+  design = VectorCgraDesign(
+    rows=1, columns=1, data_width=16,
+    fu_components=("fu.single.AdderRTL.AdderRTL",),
+  )
   program = design.lower_mapping(mapping_for(design, (
     {
       "instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 0,
@@ -283,10 +300,6 @@ def test_component_encoder_masks_bind_to_native_width_only_at_lowering():
 
 
 @pytest.mark.parametrize(("component", "template", "binds", "expected"), (
-  (
-    "fu.single.GepRTL.GepRTL", "GEP_2D", {"stride": "-1"},
-    ((None, COMMANDS["GEP_STRIDE"], -1, 0xFFFF),),
-  ),
   (
     "fu.single.LoopCounterRTL.LoopCounterRTL", "LOOP_COUNT",
     {"loopLower": "2", "loopUpper": "9", "loopStep": "3"},
@@ -322,55 +335,13 @@ def test_component_owned_sideband_bind_lowering(component, template, binds, expe
   ) == expected
 
 
-def test_gep_2d_const_owns_constant_and_stride_encodings():
-  component = "fu.single.GepRTL.GepRTL"
-  design = VectorCgraDesign(
-    rows=1, columns=1, data_width=16, fu_components=(component,),
-  )
-  program = design.lower_mapping(mapping_for(design, (
-    {
-      "instance": "tile_0_0.fu", "template": "GEP_2D_CONST", "time": 0,
-      "binds": {"constValue": "65537", "stride": "-2"},
-    },
-  )))
-  assert (
-    program.constants[0].semantic_value, program.constants[0].encoded_value
-  ) == (65537, 1)
-  assert (
-    program.sidebands[0].semantic_value, program.sidebands[0].encoded_value
-  ) == (-2, 0xFFFE)
-
-
-def test_source_gep_and_three_input_phi_use_existing_native_encodings():
+def test_unloadable_gep_and_unimplemented_phi_templates_are_not_declared():
   design = VectorCgraDesign(rows=1, columns=1, contexts=4)
-  program = design.lower_mapping(mapping_for(design, (
-    {
-      "instance": "tile_0_0.fu", "template": "GEP_3", "time": 0,
-      "binds": {"stride": "4"},
-    },
-    {"instance": "tile_0_0.fu", "template": "PHI_3", "time": 1},
-  ), ii=4))
-  assert program.controls[0][0].operation == OPCODES["GEP_2D"]
-  assert program.controls[0][1].operation == OPCODES["PHI"]
-  assert tuple(
-    (item.command, item.semantic_value) for item in program.sidebands
-  ) == ((COMMANDS["GEP_STRIDE"], 4),)
-
-
-def test_tile_global_sideband_state_rejects_incompatible_contexts():
-  component = "fu.single.GepRTL.GepRTL"
-  design = VectorCgraDesign(rows=1, columns=1, fu_components=(component,))
-  with pytest.raises(FabricError, match="tile-global state"):
-    design.lower_mapping(mapping_for(design, (
-      {
-        "instance": "tile_0_0.fu", "template": "GEP_2D", "time": 0,
-        "binds": {"stride": "4"},
-      },
-      {
-        "instance": "tile_0_0.fu", "template": "GEP_2D", "time": 1,
-        "binds": {"stride": "8"},
-      },
-    )))
+  for template in ("GEP_2D", "GEP_2D_CONST", "GEP_3", "PHI_3"):
+    with pytest.raises(FabricError, match=f"has no template {template}"):
+      design.lower_mapping(mapping_for(design, ({
+        "instance": "tile_0_0.fu", "template": template, "time": 0,
+      },)))
 
 
 def test_constants_follow_execution_order_per_tile():
@@ -579,14 +550,11 @@ def test_component_declarations_match_composite_rtl_external_interfaces():
       "fu.single.ExclusiveDivRTL.ExclusiveDivRTL",
     ), 32, 4, 2)
   gep = compute_contract("fu.single.GepRTL.GepRTL")
-  assert {item.id for item in gep.spec.templates} == {
-    "GEP", "GEP_2D", "GEP_2D_CONST", "GEP_3", "GEP_CONST",
-  }
-  gep_3 = next(item for item in gep.spec.templates if item.id == "GEP_3")
-  assert len([pin for pin, _ in gep_3.inputs if pin.startswith("in")]) == 3
-  assert gep_3.immediates == (("imm_stride", "stride"),)
+  assert {item.id for item in gep.spec.templates} == {"GEP", "GEP_CONST"}
   phi = compute_contract("fu.single.PhiRTL.PhiRTL")
-  assert len(next(item for item in phi.spec.templates if item.id == "PHI_3").inputs) == 3
+  assert {item.id for item in phi.spec.templates} == {
+    "PHI", "PHI_CONST", "PHI_START",
+  }
   memset = compute_contract("fu.single.MemUnitRTL.MemUnitRTL")
   assert "MEMSET" not in {item.id for item in memset.spec.templates}
   assert {item.id for item in compute_contract(
@@ -644,7 +612,6 @@ def test_native_opcode_contract_matches_existing_rtl_constants():
     "LOOP_LOWER": "CMD_CONFIG_LOOP_LOWER",
     "LOOP_UPPER": "CMD_CONFIG_LOOP_UPPER",
     "LOOP_STEP": "CMD_CONFIG_LOOP_STEP",
-    "GEP_STRIDE": "CMD_CONFIG_GEP_STRIDE",
   }
   for command, symbol in command_symbols.items():
     assert int(getattr(cmd_type, symbol)) == COMMANDS[command]
@@ -783,39 +750,6 @@ def test_execution_count_includes_absolute_schedule_prologues():
   assert program.execution_control_count() == 8
   assert program.execution_control_count(iterations=3) == 12
   assert program.execution_control_count(iterations=3, drain=True) == 20
-
-
-def test_configuration_packets_include_component_sideband_commands():
-  pytest.importorskip("pymtl3")
-  try:
-    from ...lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
-  except (ImportError, ValueError):
-    from lib.messages import mk_cgra_payload, mk_ctrl, mk_data, mk_intra_cgra_pkt
-  from pymtl3 import clog2, mk_bits
-
-  design = VectorCgraDesign(
-    rows=1, columns=1, data_width=16, num_fu_inputs=3, num_fu_outputs=2,
-    fu_components=("fu.single.GepRTL.GepRTL",),
-  )
-  program = design.lower_mapping(mapping_for(design, (
-    {
-      "instance": "tile_0_0.fu", "template": "GEP_2D", "time": 3,
-      "binds": {"stride": "-2"},
-    },
-  )))
-  DataType = mk_data(16, 1)
-  CtrlType = mk_ctrl(3, 2, 4, 4, 8)
-  CgraPayloadType = mk_cgra_payload(
-    DataType, mk_bits(clog2(8)), CtrlType, mk_bits(clog2(design.contexts))
-  )
-  IntraCgraPktType = mk_intra_cgra_pkt(1, 1, 1, CgraPayloadType)
-  packets = program.configuration_packets(IntraCgraPktType, CgraPayloadType, CtrlType)
-  stride = next(
-    packet.payload for packet in packets
-    if int(packet.payload.cmd) == COMMANDS["GEP_STRIDE"]
-  )
-  assert int(stride.ctrl_addr) == 0
-  assert int(stride.data.payload) == 0xFFFE
 
 
 def test_generic_mapping_drives_existing_adder_rtl_simulation():

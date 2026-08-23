@@ -32,6 +32,11 @@ _MEMORY_COMPONENTS = {
 }
 _STREAMING_COMPONENT = "fu.single.StreamingMemUnitRTL.StreamingMemUnitRTL"
 _SCALAR_MEMORY_COMPONENT = "fu.single.MemUnitRTL.MemUnitRTL"
+_LOOP_COUNTER_COMPONENT = "fu.single.LoopCounterRTL.LoopCounterRTL"
+_FIXED_DATA_WIDTHS = {
+  "fu.float.FpAddRTL.FpAddRTL": 32,
+  "fu.float.FpMulRTL.FpMulRTL": 32,
+}
 _NATIVE_PROLOGUE_MAX = 7
 
 
@@ -93,6 +98,16 @@ class VectorCgraDesign:
       raise FabricError("fu_components must not contain duplicates")
     if _STREAMING_COMPONENT in self.fu_components and _SCALAR_MEMORY_COMPONENT in self.fu_components:
       raise FabricError("one design cannot mix scalar and streaming memory tile variants")
+    if _STREAMING_COMPONENT in self.fu_components and _LOOP_COUNTER_COMPONENT in self.fu_components:
+      raise FabricError(
+        "streaming tiles cannot load LoopCounterRTL sideband configuration"
+      )
+    for component in self.fu_components:
+      required_width = _FIXED_DATA_WIDTHS.get(component)
+      if required_width is not None and data_width != required_width:
+        raise FabricError(
+          f"{component} requires data_width={required_width}, got {data_width}"
+        )
     self.streaming_load = _STREAMING_COMPONENT in self.fu_components
     self.num_directions = 4 if topology == "Mesh" else 8
     self._document, self._instances = self._compose()

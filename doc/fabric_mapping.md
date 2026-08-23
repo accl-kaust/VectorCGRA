@@ -69,12 +69,12 @@ fabric/measure_neura_mapper_ii.sh /path/to/neura-toolchain \
 
 Do not read that baseline as a VectorCGRA hardware II. Neura currently places
 `MEMSET` through its default `IAdd` fallback, but VectorCGRA has no `MEMSET`
-packet encoding. Its YAML translator lowers 1-D `GEP` to `ADD`, and 2-D `GEP`
-requires an explicit stride configuration. A three-source `PHI` can be encoded
-into the native input crossbar, although the current `PhiRTL` consumes only its
-first two inputs. The packer preserves these distinctions: it never invents an
-opcode or stride, and behavioral validation must establish whether a packed
-program is valid for the concrete workload.
+packet encoding. Its YAML translator lowers 1-D `GEP` to `ADD`; the current RTL
+loader cannot deliver the stride required by the native 2-D `GEP` operations.
+The current `PhiRTL` consumes only two inputs even when the mapper routes a
+third. Consequently the fabric exposes only loadable `GEP`/`GEP_CONST` and
+two-input `PHI` templates. The packer never invents an opcode, stride, or
+three-input behavior.
 
 Literal operands provide opaque immediate binds. Component encoders alone turn
 them into native constant or sideband packets. Grail never names or interprets
