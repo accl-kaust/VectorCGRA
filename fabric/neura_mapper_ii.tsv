@@ -1,6 +1,6 @@
-# schema=vectorcgra-neura-native-ii/1
+# schema=vectorcgra-neura-mapper-ii/1
 # neura=079506556fd15e055342e7cd7f6e179867cfa62b
-kernel	native_ii
+kernel	neura_mapper_ii
 bicg	12
 bicg_int	10
 fft	20

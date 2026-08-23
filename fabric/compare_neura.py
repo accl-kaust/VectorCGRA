@@ -1,4 +1,4 @@
-"""Map source Neura DFGs with Grail and compare native-packable IIs."""
+"""Map source Neura DFGs and compare Grail with Neura's mapper II."""
 
 import argparse
 import hashlib
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NEURA_REVISION = "079506556fd15e055342e7cd7f6e179867cfa62b"
 
 
-def _load_native_iis(path):
+def _load_neura_iis(path):
   metadata = {}
   values = {}
   header_seen = False
@@ -29,7 +29,7 @@ def _load_native_iis(path):
       metadata[key] = value
       continue
     if not header_seen:
-      if line != "kernel\tnative_ii":
+      if line != "kernel\tneura_mapper_ii":
         raise ValueError(f"{path}:{number}: invalid baseline header")
       header_seen = True
       continue
@@ -39,17 +39,17 @@ def _load_native_iis(path):
     try:
       ii = int(fields[1], 10)
     except ValueError as error:
-      raise ValueError(f"{path}:{number}: native II must be an integer") from error
+      raise ValueError(f"{path}:{number}: Neura mapper II must be an integer") from error
     if ii < 1:
-      raise ValueError(f"{path}:{number}: native II must be positive")
+      raise ValueError(f"{path}:{number}: Neura mapper II must be positive")
     values[fields[0]] = ii
   if metadata != {
-    "schema": "vectorcgra-neura-native-ii/1",
+    "schema": "vectorcgra-neura-mapper-ii/1",
     "neura": NEURA_REVISION,
   }:
-    raise ValueError("native baseline metadata does not match the pinned Neura revision")
+    raise ValueError("Neura mapper baseline does not match the pinned revision")
   if not header_seen or not values:
-    raise ValueError("native baseline contains no results")
+    raise ValueError("Neura mapper baseline contains no results")
   return values
 
 
@@ -64,7 +64,7 @@ def _validate_corpus(dfg_dir, selected):
     re.MULTILINE | re.DOTALL,
   )
   if upstream is None or upstream.group(1) != NEURA_REVISION:
-    raise ValueError("Neura corpus revision does not match the native baseline")
+    raise ValueError("Neura corpus revision does not match the mapper baseline")
   for name in selected:
     filename = name + ".dot"
     section = re.search(
@@ -165,18 +165,18 @@ end
   )
 
 
-def _compare_kernel(args, design, fabric_path, dfg_path, output_dir, native_iis):
+def _compare_kernel(args, design, fabric_path, dfg_path, output_dir, neura_iis):
   from VectorCGRA.fabric import FabricError, MappingPackage
 
   name = dfg_path.stem
-  native_ii = native_iis.get(name)
+  neura_ii = neura_iis.get(name)
   mapping_path = output_dir / (name + ".mapping.json")
   result = _map_with_grail(
     args.julia, args.grail_dir, fabric_path, dfg_path, mapping_path,
     1, design.contexts, args.timeout,
   )
   if result.status != "success":
-    return (name, native_ii, None, None, result.status, result.message)
+    return (name, neura_ii, None, None, result.status, result.message)
 
   package = MappingPackage.read(result.mapping)
   generic_ii = package.ii
@@ -191,16 +191,21 @@ def _compare_kernel(args, design, fabric_path, dfg_path, output_dir, native_iis)
       if result.status in ("ii_range_exhausted", "failure"):
         continue
       if result.status != "success":
-        return (name, native_ii, generic_ii, None, result.status, result.message)
+        return (name, neura_ii, generic_ii, None, result.status, result.message)
       package = MappingPackage.read(result.mapping)
     try:
       program = design.lower_mapping(package)
-      delta = None if native_ii is None else program.ii - native_ii
-      return (name, native_ii, generic_ii, program.ii, "success", str(delta))
+      delta = None if neura_ii is None else program.ii - neura_ii
+      return (name, neura_ii, generic_ii, program.ii, "success", str(delta))
     except FabricError as error:
-      pack_failures.append("II {}: {}".format(package.ii, error))
+      message = str(error)
+      if " requires binds " in message:
+        return (
+          name, neura_ii, generic_ii, None, "packing-incompatible", message,
+        )
+      pack_failures.append("II {}: {}".format(package.ii, message))
   return (
-    name, native_ii, generic_ii, None, "packing-exhausted",
+    name, neura_ii, generic_ii, None, "packing-exhausted",
     "; ".join(pack_failures),
   )
 
@@ -212,8 +217,8 @@ def main():
   parser.add_argument("--julia", default="julia")
   parser.add_argument("--kernel", action="append", dest="kernels")
   parser.add_argument(
-    "--native-baseline", type=Path,
-    default=ROOT / "fabric" / "neura_native_ii.tsv",
+    "--neura-baseline", type=Path,
+    default=ROOT / "fabric" / "neura_mapper_ii.tsv",
   )
   parser.add_argument("--timeout", type=float, default=180.0)
   parser.add_argument(
@@ -237,11 +242,11 @@ def main():
   )
   fabric_path = design.write_fabric(output_dir / "vectorcgra.fabric.json")
   try:
-    native_iis = _load_native_iis(args.native_baseline.resolve())
+    neura_iis = _load_neura_iis(args.neura_baseline.resolve())
   except (OSError, ValueError) as error:
     parser.error(str(error))
-  selected = set(args.kernels or native_iis)
-  unknown = selected - set(native_iis)
+  selected = set(args.kernels or neura_iis)
+  unknown = selected - set(neura_iis)
   if unknown:
     parser.error("unknown kernels: " + ", ".join(sorted(unknown)))
   try:
@@ -249,25 +254,27 @@ def main():
   except ValueError as error:
     parser.error(str(error))
 
-  results = []
+  print("mapper_source=Neura@" + NEURA_REVISION, flush=True)
+  print(
+    "kernel\tneura_mapper_ii\tgrail_ii\tpacked_ii\tdelta\tstatus\tdetail",
+    flush=True,
+  )
   for name in sorted(selected):
     path = dfg_dir / (name + ".dot")
     if not path.is_file():
       parser.error("missing source DFG: " + str(path))
-    results.append(
-      _compare_kernel(args, design, fabric_path, path, output_dir, native_iis)
+    result = _compare_kernel(
+      args, design, fabric_path, path, output_dir, neura_iis
     )
-
-  print("native_source=Neura@" + NEURA_REVISION)
-  print("kernel\tnative_ii\tgeneric_ii\tpacked_ii\tdelta\tstatus\tdetail")
-  for name, native, generic, packed, status, detail in results:
+    name, neura, generic, packed, status, detail = result
     delta = detail if status == "success" else "-"
     reason = "-" if status == "success" else detail
     print(
       "{}\t{}\t{}\t{}\t{}\t{}\t{}".format(
-        name, native or "-", generic or "-", packed or "-", delta,
+        name, neura or "-", generic or "-", packed or "-", delta,
         status, reason,
-      )
+      ),
+      flush=True,
     )
 
 

@@ -35,9 +35,7 @@ class CgraRTL(Component):
                 controller2addr_map, idTo2d_map,
                 is_multi_cgra = True,
                 has_ctrl_ring = True,
-                has_im2col_engine = False,
-                num_fu_inports = 4,
-                num_fu_outports = 2):
+                has_im2col_engine = False):
 
     # Derives all types from CgraPayloadType.
     DataType = CgraPayloadType.get_field_type(kAttrData)
@@ -108,7 +106,7 @@ class CgraRTL(Component):
     s.tile = [TileRTL(CtrlPktType,
                       ctrl_mem_size,
                       data_mem_size_global, num_ctrl,
-                      total_steps, num_fu_inports, num_fu_outports, s.num_mesh_ports,
+                      total_steps, 4, 2, s.num_mesh_ports,
                       s.num_mesh_ports, num_cgras, s.num_tiles,
                       num_registers_per_reg_bank,
                       FuList = FuList)
@@ -287,6 +285,7 @@ class CgraRTL(Component):
       res += "\n :: [" + s.ctrl_ring.line_trace() + "]    \n"
     res += "\n :: [" + s.data_mem.line_trace() + "]    \n"
     return res
+
 
 
 

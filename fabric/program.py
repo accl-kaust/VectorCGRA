@@ -1,7 +1,7 @@
 """VectorCGRA-native control image produced from generic mapping decisions."""
 
-from dataclasses import dataclass, field, replace
-from typing import Dict, Mapping, Optional, Tuple
+from dataclasses import dataclass, replace
+from typing import Mapping, Optional, Tuple
 
 from .model import FabricError
 
@@ -43,13 +43,15 @@ class ControlWord:
 
   def to_ctrl(self, CtrlType):
     native = CtrlType()
-    scalar = lambda field, value: getattr(native, field).__class__(value)
 
-    def vector(field, values):
-      fields = getattr(native, field)
+    def scalar(name, value):
+      return getattr(native, name).__class__(value)
+
+    def vector(name, values):
+      fields = getattr(native, name)
       if len(fields) != len(values):
         raise FabricError(
-          f"native CtrlType {field} has length {len(fields)}, expected {len(values)}"
+          f"native CtrlType {name} has length {len(fields)}, expected {len(values)}"
         )
       return [item.__class__(value) for item, value in zip(fields, values)]
     return CtrlType(

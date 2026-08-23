@@ -51,21 +51,30 @@ only Grail's generic mapping.
 
 The comparison driver searches the declared II range from 1. If the first
 generic mapping cannot be represented by native static controls, it continues
-upward until `lower_mapping` accepts one. It reports generic and native-packable
-IIs beside pinned same-source Neura results; the native II is never supplied to
-Grail.
+upward until `lower_mapping` accepts one. It reports Grail and native-packable
+IIs beside pinned same-source Neura mapper results. The Neura II is never
+supplied to Grail.
 
 ```bash
 python3 fabric/compare_neura.py --grail-dir ../Grail.jl
 ```
 
-The checked-in native II baseline is regenerated from the same pinned source
-and Neura revisions, using Neura's real `--map-to-accelerator` pass:
+The checked-in Neura baseline is mapping-only. It is regenerated from the same
+pinned source and Neura revisions with the real `--map-to-accelerator` pass:
 
 ```bash
-fabric/measure_neura_native_ii.sh /path/to/neura-toolchain \
-  fabric/neura_native_ii.tsv
+fabric/measure_neura_mapper_ii.sh /path/to/neura-toolchain \
+  fabric/neura_mapper_ii.tsv
 ```
+
+Do not read that baseline as a VectorCGRA hardware II. Neura currently places
+`MEMSET` through its default `IAdd` fallback, but VectorCGRA has no `MEMSET`
+packet encoding. Its YAML translator lowers 1-D `GEP` to `ADD`, and 2-D `GEP`
+requires an explicit stride configuration. A three-source `PHI` can be encoded
+into the native input crossbar, although the current `PhiRTL` consumes only its
+first two inputs. The packer preserves these distinctions: it never invents an
+opcode or stride, and behavioral validation must establish whether a packed
+program is valid for the concrete workload.
 
 Literal operands provide opaque immediate binds. Component encoders alone turn
 them into native constant or sideband packets. Grail never names or interprets

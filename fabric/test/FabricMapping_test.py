@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 
 from ..components import (
-  COMMANDS, COMPONENT_OPERATIONS, INTERNAL_COMPONENT_OWNERS, OPCODES,
+  COMMANDS, COMPONENT_OPERATIONS, INTERNAL_COMPONENT_OWNERS, NATIVE_OPERATION, OPCODES,
   assert_component_conformance, compute_contract, compute_spec, RtlFactory,
 )
-from ..compare_neura import NEURA_REVISION, _load_native_iis
+from ..compare_neura import NEURA_REVISION, _load_neura_iis
 from ..mapping import MappingDecision
 from ..design import VectorCgraDesign
 from ..mapping import MappingPackage
@@ -29,19 +29,19 @@ def mapping_for(design, decisions=(), io=(), ii=2, **changes):
   return document
 
 
-def test_native_ii_baseline_is_pinned_and_complete(tmp_path):
-  baseline = Path(__file__).parents[1] / "neura_native_ii.tsv"
-  values = _load_native_iis(baseline)
+def test_neura_mapper_ii_baseline_is_pinned_and_complete(tmp_path):
+  baseline = Path(__file__).parents[1] / "neura_mapper_ii.tsv"
+  values = _load_neura_iis(baseline)
   assert values == {
     "bicg": 12, "bicg_int": 10, "fft": 20, "fir": 5,
     "gemm": 17, "histogram": 6, "relu": 5, "spmv": 15,
   }
-  mismatched = tmp_path / "native.tsv"
+  mismatched = tmp_path / "neura.tsv"
   mismatched.write_text(
     baseline.read_text().replace(NEURA_REVISION, "0" * 40), encoding="utf-8",
   )
-  with pytest.raises(ValueError, match="pinned Neura revision"):
-    _load_native_iis(mismatched)
+  with pytest.raises(ValueError, match="pinned revision"):
+    _load_neura_iis(mismatched)
 
 
 def test_mapping_reader_preserves_absolute_time_and_signed_semantic_binds():
@@ -145,18 +145,24 @@ def test_rtl_factory_receives_design_owned_architecture_facts(monkeypatch):
   monkeypatch.setattr(RtlFactory, "resolve", resolve)
   monkeypatch.setattr(VectorCgraDesign, "_validate_payload_type", lambda self, payload: None)
   design = VectorCgraDesign(
-    rows=1, columns=2, contexts=3, num_fu_inputs=2, num_fu_outputs=2,
+    rows=1, columns=2, contexts=3,
     fu_components=("fu.single.AdderRTL.AdderRTL",),
   )
   design.rtl("payload")
   assert captured["width"] == 2
   assert captured["height"] == 1
   assert captured["ctrl_mem_size"] == 3
-  assert captured["num_fu_inports"] == 2
-  assert captured["num_fu_outports"] == 2
+  assert "num_fu_inports" not in captured
+  assert "num_fu_outports" not in captured
   assert captured["FuList"] == ["fu.single.AdderRTL.AdderRTL"]
   with pytest.raises(FabricError, match="conflicts"):
     design.rtl("payload", width=9)
+
+  incompatible = VectorCgraDesign(
+    num_fu_inputs=2, fu_components=("fu.single.AdderRTL.AdderRTL",),
+  )
+  with pytest.raises(FabricError, match="fixes the tile FU interface"):
+    incompatible.rtl("payload")
 
 
 @pytest.mark.parametrize(
@@ -335,6 +341,22 @@ def test_gep_2d_const_owns_constant_and_stride_encodings():
   ) == (-2, 0xFFFE)
 
 
+def test_source_gep_and_three_input_phi_use_existing_native_encodings():
+  design = VectorCgraDesign(rows=1, columns=1, contexts=4)
+  program = design.lower_mapping(mapping_for(design, (
+    {
+      "instance": "tile_0_0.fu", "template": "GEP_3", "time": 0,
+      "binds": {"stride": "4"},
+    },
+    {"instance": "tile_0_0.fu", "template": "PHI_3", "time": 1},
+  ), ii=4))
+  assert program.controls[0][0].operation == OPCODES["GEP_2D"]
+  assert program.controls[0][1].operation == OPCODES["PHI"]
+  assert tuple(
+    (item.command, item.semantic_value) for item in program.sidebands
+  ) == ((COMMANDS["GEP_STRIDE"], 4),)
+
+
 def test_tile_global_sideband_state_rejects_incompatible_contexts():
   component = "fu.single.GepRTL.GepRTL"
   design = VectorCgraDesign(rows=1, columns=1, fu_components=(component,))
@@ -500,13 +522,16 @@ def test_io_binding_uses_pad_ids_and_preserves_absolute_time():
 def test_all_fu_components_have_declared_operations_and_native_encodings():
   assert assert_component_conformance()
   assert COMPONENT_OPERATIONS
-  assert all(operation in OPCODES for operations in COMPONENT_OPERATIONS.values() for operation in operations)
+  assert all(
+    NATIVE_OPERATION.get(operation, operation) in OPCODES
+    for operations in COMPONENT_OPERATIONS.values() for operation in operations
+  )
   root = Path(__file__).parents[2]
   for path, operations in COMPONENT_OPERATIONS.items():
     source = root.joinpath(*path.split(".")[:-1]).with_suffix(".py")
     assert source.is_file(), path
     declared = set(re.findall(r"OPT_([A-Z0-9_]+)", source.read_text()))
-    assert set(operations) <= declared
+    assert {NATIVE_OPERATION.get(operation, operation) for operation in operations} <= declared
     if not operations:
       continue
     operation = operations[0]
@@ -517,7 +542,9 @@ def test_all_fu_components_have_declared_operations_and_native_encodings():
       MappingDecision("fu", operation, 5, {name: 0 for name in bind_names}),
     ), 2, 4)
     assert encoded.fragments[0][0] == 1
-    assert encoded.fragments[0][1]["operation"] == OPCODES[operation]
+    assert encoded.fragments[0][1]["operation"] == OPCODES[
+      NATIVE_OPERATION.get(operation, operation)
+    ]
 
 
 def test_component_declarations_match_composite_rtl_external_interfaces():
@@ -553,8 +580,15 @@ def test_component_declarations_match_composite_rtl_external_interfaces():
     ), 32, 4, 2)
   gep = compute_contract("fu.single.GepRTL.GepRTL")
   assert {item.id for item in gep.spec.templates} == {
-    "GEP", "GEP_2D", "GEP_2D_CONST", "GEP_CONST",
+    "GEP", "GEP_2D", "GEP_2D_CONST", "GEP_3", "GEP_CONST",
   }
+  gep_3 = next(item for item in gep.spec.templates if item.id == "GEP_3")
+  assert len([pin for pin, _ in gep_3.inputs if pin.startswith("in")]) == 3
+  assert gep_3.immediates == (("imm_stride", "stride"),)
+  phi = compute_contract("fu.single.PhiRTL.PhiRTL")
+  assert len(next(item for item in phi.spec.templates if item.id == "PHI_3").inputs) == 3
+  memset = compute_contract("fu.single.MemUnitRTL.MemUnitRTL")
+  assert "MEMSET" not in {item.id for item in memset.spec.templates}
   assert {item.id for item in compute_contract(
     "fu.single.LoopCounterRTL.LoopCounterRTL"
   ).spec.templates} == {"LOOP_COUNT", "LOOP_DELIVERY"}

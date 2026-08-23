@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild the native Neura II baseline from the pinned compiler/source revisions.
+# Rebuild the Neura mapper-II baseline from pinned compiler/source revisions.
 set -euo pipefail
 
 LLVM_REV=6146a88f60492b520a36f8f8f3231e15f3cc6082
@@ -41,12 +41,12 @@ done
 [[ -f "$ARCH" ]] || { echo "missing $ARCH" >&2; exit 1; }
 
 STAGE="$(mktemp -d)"
-RESULT="$STAGE/native_ii.tsv"
+RESULT="$STAGE/neura_mapper_ii.tsv"
 trap 'rm -rf "$STAGE"' EXIT
 {
-    printf '# schema=vectorcgra-neura-native-ii/1\n'
+    printf '# schema=vectorcgra-neura-mapper-ii/1\n'
     printf '# neura=%s\n' "$NEURA_REV"
-    printf 'kernel\tnative_ii\n'
+    printf 'kernel\tneura_mapper_ii\n'
 } > "$RESULT"
 
 measure() {

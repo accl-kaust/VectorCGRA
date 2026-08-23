@@ -1,7 +1,7 @@
 """Typed, architecture-neutral fabric declarations owned by VectorCGRA."""
 
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Sequence, Tuple
+from typing import Any, Mapping, Optional, Tuple
 
 
 class FabricError(ValueError):

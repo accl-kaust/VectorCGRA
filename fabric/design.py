@@ -11,7 +11,7 @@ from .components import (
   DEFAULT_FU_COMPONENTS, RtlFactory, channel_spec, compute_encoder, compute_spec,
   crossbar_spec, pad_spec, register_spec,
 )
-from .mapping import MappingDecision, MappingPackage
+from .mapping import MappingPackage
 from .model import ComponentSpec, FabricError
 from .program import (
   ConstantRecord, ControlWord, NativeProgram, PrologueRecord, SidebandRecord,
@@ -101,6 +101,10 @@ class VectorCgraDesign:
 
   def rtl(self, *args, **kwargs):
     """Construct the existing top-level RTL with this design's structural facts."""
+    if self.num_fu_inputs != 4 or self.num_fu_outputs != 2:
+      raise FabricError(
+        "native CgraRTL fixes the tile FU interface at 4 inputs and 2 outputs"
+      )
     payload_type = args[0] if args else kwargs.get("CgraPayloadType")
     if payload_type is None:
       raise FabricError("rtl requires CgraPayloadType")
@@ -116,8 +120,6 @@ class VectorCgraDesign:
       "ctrl_mem_size": self.contexts,
       "num_registers_per_reg_bank": self.registers_per_bank,
       "cgra_topology": self.topology,
-      "num_fu_inports": self.num_fu_inputs,
-      "num_fu_outports": self.num_fu_outputs,
       "FuList": [RtlFactory(path).resolve() for path in self.fu_components],
       "FunctionUnit": RtlFactory("fu.flexible.FlexibleFuRTL.FlexibleFuRTL").resolve(),
     }
