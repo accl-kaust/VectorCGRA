@@ -5,6 +5,7 @@ import importlib
 import importlib.util
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -13,6 +14,14 @@ NATIVE_FIR_II = 4
 NATIVE_REGISTERS_PER_BANK = 16
 FIR_ITERATIONS = 8
 FIR_EXPECTED = 2215
+
+
+@dataclass(frozen=True)
+class FirRun:
+  total_cycles: int
+  first_launch_to_complete: int
+  loader_packets: int
+  control_steps: int
 
 
 def _load_vector_package():
@@ -64,9 +73,78 @@ def _preload_packets(native):
   return tuple(packet for activation in native.preload_data for packet in activation)
 
 
+def _native_fir_case(native):
+  """Capture the exact packet stream built by VectorCGRA's passing FIR oracle."""
+  captured = {}
+
+  class CaptureHarness:
+    def __init__(self, *args):
+      captured["args"] = args
+      self.dut = type("MetadataSink", (), {"set_metadata": lambda *args: None})()
+
+    def elaborate(self):
+      pass
+
+  originals = (
+    native.TestHarness, native.config_model_with_cmdline_opts, native.run_sim,
+  )
+  native.TestHarness = CaptureHarness
+  native.config_model_with_cmdline_opts = lambda model, *args, **kwargs: model
+  native.run_sim = lambda *args, **kwargs: None
+  try:
+    native.sim_fir_return({}, mem_access_is_combinational=True)
+  finally:
+    (
+      native.TestHarness, native.config_model_with_cmdline_opts, native.run_sim,
+    ) = originals
+  args = captured["args"]
+  packets = tuple(args[12])
+  preload = _preload_packets(native)
+  if packets[:len(preload)] != preload:
+    raise RuntimeError("native FIR oracle no longer starts with canonical preload")
+  return packets[len(preload):], int(args[13]), int(args[14])
+
+
 def _run_fir(native, packets, ii, total_controls):
+  from pymtl3 import Wire, mk_bits, update_ff
   from pymtl3.passes.backends.verilog import VerilogVerilatorImportPass
   from pymtl3.stdlib.test_utils import run_sim
+
+  class MeasuredHarness(native.TestHarness):
+    def construct(s, *args, **kwargs):
+      super().construct(*args, **kwargs)
+      CycleType = mk_bits(16)
+      s.measure_cycle = Wire(CycleType)
+      s.first_launch_cycle = Wire(CycleType)
+      s.complete_cycle = Wire(CycleType)
+      s.launch_seen = Wire()
+      s.complete_seen = Wire()
+
+      @update_ff
+      def measure_execution():
+        if s.reset:
+          s.measure_cycle <<= 0
+          s.first_launch_cycle <<= 0
+          s.complete_cycle <<= 0
+          s.launch_seen <<= 0
+          s.complete_seen <<= 0
+        else:
+          s.measure_cycle <<= s.measure_cycle + 1
+          if (
+            ~s.launch_seen
+            & s.src_ctrl_pkt.send.val
+            & s.src_ctrl_pkt.send.rdy
+            & (s.src_ctrl_pkt.send.msg.payload.cmd == native.CMD_LAUNCH)
+          ):
+            s.first_launch_cycle <<= s.measure_cycle
+            s.launch_seen <<= 1
+          if (
+            ~s.complete_seen
+            & s.complete_signal_sink_out.recv.val
+            & s.complete_signal_sink_out.recv.rdy
+          ):
+            s.complete_cycle <<= s.measure_cycle
+            s.complete_seen <<= 1
 
   expected = [native.IntraCgraPktType(
     src=1,
@@ -75,7 +153,8 @@ def _run_fir(native, packets, ii, total_controls):
       native.CMD_COMPLETE, native.DataType(FIR_EXPECTED, 1, 0, 0),
     ),
   )]
-  harness = native.TestHarness(
+  loader_packets = _preload_packets(native) + tuple(packets)
+  harness = MeasuredHarness(
     native.DUT,
     native.FunctionUnit,
     native.FuList,
@@ -88,7 +167,7 @@ def _run_fir(native, packets, ii, total_controls):
     native.data_mem_size_per_bank,
     native.num_banks_per_cgra,
     native.num_registers_per_reg_bank,
-    list(_preload_packets(native) + tuple(packets)),
+    list(loader_packets),
     ii,
     total_controls,
     True,
@@ -116,7 +195,14 @@ def _run_fir(native, packets, ii, total_controls):
     },
     print_line_trace=False,
   )
-  return harness.sim_cycle_count()
+  if not harness.launch_seen or not harness.complete_seen:
+    raise RuntimeError("FIR measurement did not observe launch and completion")
+  return FirRun(
+    harness.sim_cycle_count(),
+    int(harness.complete_cycle) - int(harness.first_launch_cycle),
+    len(loader_packets),
+    total_controls,
+  )
 
 
 def _run_grail(program):
@@ -131,9 +217,31 @@ def _run_grail(program):
     drain=True,
   )
   grail_steps = program.execution_control_count(FIR_ITERATIONS, drain=True)
-  grail_cycles = _run_fir(native, grail_packets, program.ii, grail_steps)
-  print(f"grail-rtl status=pass ii={program.ii} cycles={grail_cycles}")
-  return grail_cycles
+  result = _run_fir(native, grail_packets, program.ii, grail_steps)
+  print(
+    f"grail-rtl status=pass ii={program.ii} controls={result.control_steps} "
+    f"first_launch_to_complete={result.first_launch_to_complete} "
+    f"loader_packets={result.loader_packets} total_cycles={result.total_cycles}"
+  )
+  return result
+
+
+def _run_native():
+  native = importlib.import_module(
+    "VectorCGRA.cgra.test.CgraRTL_fir_test"
+  )
+  packets, native_ii, control_steps = _native_fir_case(native)
+  if native_ii != NATIVE_FIR_II:
+    raise RuntimeError(
+      f"native FIR oracle changed II from {NATIVE_FIR_II} to {native_ii}"
+    )
+  result = _run_fir(native, packets, native_ii, control_steps)
+  print(
+    f"native-rtl status=pass ii={NATIVE_FIR_II} controls={result.control_steps} "
+    f"first_launch_to_complete={result.first_launch_to_complete} "
+    f"loader_packets={result.loader_packets} total_cycles={result.total_cycles}"
+  )
+  return result
 
 
 def main():
@@ -196,11 +304,18 @@ def main():
       "simulation=skipped"
     )
     return
-  grail_cycles = _run_grail(program)
+  native_result = _run_native()
+  grail_result = _run_grail(program)
   print(
     f"native-vs-grail kernel=fir native_ii={NATIVE_FIR_II} "
     f"grail_ii={program.ii} delta={program.ii - NATIVE_FIR_II} "
-    f"output={FIR_EXPECTED} grail_cycles={grail_cycles}"
+    f"native_controls={native_result.control_steps} "
+    f"grail_controls={grail_result.control_steps} "
+    f"control_delta={grail_result.control_steps - native_result.control_steps} "
+    f"native_first_launch_to_complete={native_result.first_launch_to_complete} "
+    f"grail_first_launch_to_complete={grail_result.first_launch_to_complete} "
+    f"latency_delta={grail_result.first_launch_to_complete - native_result.first_launch_to_complete} "
+    f"output={FIR_EXPECTED}"
   )
 
 

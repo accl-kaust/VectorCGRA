@@ -62,7 +62,11 @@ The cross-repository gate imports the repository's 4x4 FIR EIR, lets Grail
 search II=1 through the declared context capacity, lowers the exact emitted
 mapping, and runs the resulting packets in the complete native `CgraRTL`. The
 repository's existing hand-authored FIR II=4 RTL test is the native baseline.
-Both must return 2215; the gate reports native and Grail II.
+Both must return 2215. The gate reports II, finite control horizon, loader
+packet count, whole-harness cycles, and cycles between the first accepted
+`CMD_LAUNCH` and accepted `CMD_COMPLETE` separately. Whole-harness cycles are
+not a kernel-latency comparison because they include preload and configuration
+traffic, and the two placements may configure different numbers of tiles.
 
 ```bash
 python3 fabric/integration_e2e.py --grail-dir ../Grail.jl
