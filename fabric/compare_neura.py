@@ -11,7 +11,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+LLVM_REVISION = "6146a88f60492b520a36f8f8f3231e15f3cc6082"
 NEURA_REVISION = "079506556fd15e055342e7cd7f6e179867cfa62b"
+CGRABENCH_REVISION = "6729aaf225d0320e4e0d3b419e20483069a5a69b"
 
 
 def _load_neura_iis(path):
@@ -45,9 +47,11 @@ def _load_neura_iis(path):
     values[fields[0]] = ii
   if metadata != {
     "schema": "vectorcgra-neura-mapper-ii/1",
+    "llvm_project": LLVM_REVISION,
     "neura": NEURA_REVISION,
+    "cgra_bench": CGRABENCH_REVISION,
   }:
-    raise ValueError("Neura mapper baseline does not match the pinned revision")
+    raise ValueError("Neura mapper baseline does not match the pinned revisions")
   if not header_seen or not values:
     raise ValueError("Neura mapper baseline contains no results")
   return values
@@ -58,13 +62,18 @@ def _validate_corpus(dfg_dir, selected):
   if not manifest.is_file():
     raise ValueError("missing Neura corpus manifest: " + str(manifest))
   text = manifest.read_text(encoding="utf-8")
-  upstream = re.search(
-    r'^\[upstream\]\s*$.*?^neura\s*=\s*"([0-9a-f]{40})"\s*$',
-    text,
-    re.MULTILINE | re.DOTALL,
-  )
-  if upstream is None or upstream.group(1) != NEURA_REVISION:
-    raise ValueError("Neura corpus revision does not match the mapper baseline")
+  upstream = re.search(r'^\[upstream\]\s*$(.*?)(?=^\[|\Z)', text,
+                       re.MULTILINE | re.DOTALL)
+  revisions = {} if upstream is None else dict(re.findall(
+    r'^(llvm_project|neura|cgra_bench)\s*=\s*"([0-9a-f]{40})"\s*$',
+    upstream.group(1), re.MULTILINE,
+  ))
+  if revisions != {
+    "llvm_project": LLVM_REVISION,
+    "neura": NEURA_REVISION,
+    "cgra_bench": CGRABENCH_REVISION,
+  }:
+    raise ValueError("Neura corpus revisions do not match the mapper baseline")
   for name in selected:
     filename = name + ".dot"
     section = re.search(

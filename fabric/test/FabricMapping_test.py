@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -8,7 +9,10 @@ from ..components import (
   COMMANDS, COMPONENT_OPERATIONS, INTERNAL_COMPONENT_OWNERS, NATIVE_OPERATION, OPCODES,
   assert_component_conformance, compute_contract, compute_spec, RtlFactory,
 )
-from ..compare_neura import NEURA_REVISION, _load_neura_iis
+from ..compare_neura import (
+  CGRABENCH_REVISION, LLVM_REVISION, NEURA_REVISION, _load_neura_iis,
+  _validate_corpus,
+)
 from ..mapping import MappingDecision
 from ..design import VectorCgraDesign
 from ..mapping import MappingPackage
@@ -33,8 +37,9 @@ def test_neura_mapper_ii_baseline_is_pinned_and_complete(tmp_path):
   baseline = Path(__file__).parents[1] / "neura_mapper_ii.tsv"
   values = _load_neura_iis(baseline)
   assert values == {
-    "bicg": 12, "bicg_int": 10, "fft": 20, "fir": 5,
-    "gemm": 17, "histogram": 6, "relu": 5, "spmv": 15,
+    "axpy": 5, "bicg": 12, "bicg_int": 10, "fft": 20, "fir": 5,
+    "fir_vec": 5, "gemm": 17, "gemv": 11, "histogram": 6,
+    "relu": 5, "spmv": 15,
   }
   mismatched = tmp_path / "neura.tsv"
   mismatched.write_text(
@@ -42,6 +47,28 @@ def test_neura_mapper_ii_baseline_is_pinned_and_complete(tmp_path):
   )
   with pytest.raises(ValueError, match="pinned revision"):
     _load_neura_iis(mismatched)
+
+
+def test_neura_corpus_requires_same_pinned_sources(tmp_path):
+  dot = tmp_path / "fir.dot"
+  dot.write_text("digraph G {}\n", encoding="utf-8")
+  digest = hashlib.sha256(dot.read_bytes()).hexdigest()
+  manifest = """\
+[upstream]
+llvm_project = "{}"
+neura = "{}"
+cgra_bench = "{}"
+
+[files."fir.dot"]
+sha256 = "{}"
+""".format(LLVM_REVISION, NEURA_REVISION, CGRABENCH_REVISION, digest)
+  (tmp_path / "manifest.toml").write_text(manifest, encoding="utf-8")
+  _validate_corpus(tmp_path, {"fir"})
+  (tmp_path / "manifest.toml").write_text(
+    manifest.replace(LLVM_REVISION, "0" * 40), encoding="utf-8",
+  )
+  with pytest.raises(ValueError, match="corpus revisions"):
+    _validate_corpus(tmp_path, {"fir"})
 
 
 def test_mapping_reader_preserves_absolute_time_and_signed_semantic_binds():
