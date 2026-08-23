@@ -8,6 +8,7 @@ from ..components import (
   COMMANDS, COMPONENT_OPERATIONS, INTERNAL_COMPONENT_OWNERS, OPCODES,
   assert_component_conformance, compute_contract, compute_spec, RtlFactory,
 )
+from ..compare_neura import NEURA_REVISION, _load_native_iis
 from ..mapping import MappingDecision
 from ..design import VectorCgraDesign
 from ..mapping import MappingPackage
@@ -26,6 +27,21 @@ def mapping_for(design, decisions=(), io=(), ii=2, **changes):
   }
   document.update(changes)
   return document
+
+
+def test_native_ii_baseline_is_pinned_and_complete(tmp_path):
+  baseline = Path(__file__).parents[1] / "neura_native_ii.tsv"
+  values = _load_native_iis(baseline)
+  assert values == {
+    "bicg": 12, "bicg_int": 10, "fft": 20, "fir": 5,
+    "gemm": 17, "histogram": 6, "relu": 5, "spmv": 15,
+  }
+  mismatched = tmp_path / "native.tsv"
+  mismatched.write_text(
+    baseline.read_text().replace(NEURA_REVISION, "0" * 40), encoding="utf-8",
+  )
+  with pytest.raises(ValueError, match="pinned Neura revision"):
+    _load_native_iis(mismatched)
 
 
 def test_mapping_reader_preserves_absolute_time_and_signed_semantic_binds():
@@ -554,6 +570,10 @@ def test_component_declarations_match_composite_rtl_external_interfaces():
     assert tuple(pin for pin, _ in next(
       item for item in comp.spec.templates if item.id == operation
     ).inputs) == ("in0", "imm_constValue")
+  semantic = {item.id: item.operation for item in comp.spec.templates}
+  assert semantic["GT_CONST"] == "GT"
+  assert semantic["GTE_CONST"] == "GTE"
+  assert semantic["LT_CONST"] == "LT"
   for component in COMPONENT_OPERATIONS:
     for template in compute_contract(component).spec.templates:
       assert all(delay == 1 for _, delay in template.outputs)
@@ -612,6 +632,27 @@ def test_native_control_word_uses_existing_ctrl_bitstream_type():
   from pymtl3 import mk_bits
   decoded = CtrlType.from_bits(mk_bits(CtrlType.nbits)(words[0][0]))
   assert int(decoded.operation) == OPCODES["ADD"]
+
+
+def test_semantic_compare_immediate_uses_native_template_and_width():
+  design = VectorCgraDesign(
+    rows=1, columns=1, data_width=16,
+    fu_components=("fu.single.CompRTL.CompRTL",),
+  )
+  document = design.fabric_document()
+  type_id = next(
+    item["type"] for item in document["instances"]
+    if item["id"] == "tile_0_0.fu"
+  )
+  templates = {item["id"]: item for item in document["types"][type_id]["templates"]}
+  assert templates["GT_CONST"]["op"] == "GT"
+  program = design.lower_mapping(mapping_for(design, ({
+    "instance": "tile_0_0.fu", "template": "GT_CONST", "time": 0,
+    "binds": {"constValue": "-2"},
+  },)))
+  assert program.controls[0][0].operation == OPCODES["GT_CONST"]
+  assert program.constants[0].semantic_value == -2
+  assert program.constants[0].encoded_value == 0xFFFE
 
 
 def test_configuration_packets_include_native_prologues():

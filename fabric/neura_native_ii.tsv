@@ -1,0 +1,11 @@
+# schema=vectorcgra-neura-native-ii/1
+# neura=079506556fd15e055342e7cd7f6e179867cfa62b
+kernel	native_ii
+bicg	12
+bicg_int	10
+fft	20
+fir	5
+gemm	17
+histogram	6
+relu	5
+spmv	15

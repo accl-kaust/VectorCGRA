@@ -88,11 +88,22 @@ COMPONENT_OPERATIONS = {
 
 
 DEFAULT_FU_COMPONENTS = (
-  "fu.single.AdderRTL.AdderRTL", "fu.single.MulRTL.MulRTL",
-  "fu.single.LogicRTL.LogicRTL", "fu.single.ShifterRTL.ShifterRTL",
-  "fu.single.PhiRTL.PhiRTL", "fu.single.CompRTL.CompRTL",
-  "fu.single.GrantRTL.GrantRTL", "fu.single.MemUnitRTL.MemUnitRTL",
-  "fu.single.SelRTL.SelRTL", "fu.single.RetRTL.RetRTL",
+  "fu.single.AdderRTL.AdderRTL",
+  "fu.single.CompRTL.CompRTL",
+  "fu.single.ConstRTL.ConstRTL",
+  "fu.single.ExclusiveDivRTL.ExclusiveDivRTL",
+  "fu.float.FpAddRTL.FpAddRTL",
+  "fu.float.FpMulRTL.FpMulRTL",
+  "fu.single.GepRTL.GepRTL",
+  "fu.single.GrantRTL.GrantRTL",
+  "fu.single.LogicRTL.LogicRTL",
+  "fu.single.LoopControlRTL.LoopControlRTL",
+  "fu.single.MemUnitRTL.MemUnitRTL",
+  "fu.single.MulRTL.MulRTL",
+  "fu.single.PhiRTL.PhiRTL",
+  "fu.single.RetRTL.RetRTL",
+  "fu.single.SelRTL.SelRTL",
+  "fu.single.ShifterRTL.ShifterRTL",
 )
 
 
@@ -111,7 +122,7 @@ ZERO_INPUT = {"CONST", "LD_CONST", "LOOP_COUNT", "LOOP_DELIVERY", "NAH", "STREAM
 ONE_INPUT = {
   "ADD_CONST", "ADD_CONST_LD", "AND_CONST", "BIT_NOT", "DIV_CONST",
   "EQ_CONST", "EXTRACT_PREDICATE", "FADD_CONST", "FINC", "FMUL_CONST", "GEP_CONST",
-  "GRT_ALWAYS", "GRT_ONCE", "GRT_ONCE_CONST", "GTE_CONST", "GT_CONST",
+  "GRT_ALWAYS", "GRT_ONCE", "GTE_CONST", "GT_CONST",
   "INC", "LD", "LLS_CONST", "LT_CONST", "MUL_CONST", "NE_CONST", "NOT", "OR_CONST", "PAS",
   "PHI_CONST", "REM_CONST", "RET", "RET_VOID", "STR_CONST", "SUB_CONST",
   "VEC_ADD_CONST", "VEC_ADD_CONST_COMBINED", "VEC_INC", "VEC_INC_COMBINED",
@@ -121,6 +132,36 @@ THREE_INPUT = {"GEP_2D", "MUL_ADD", "MUL_SUB", "SEL"}
 FOUR_INPUT = {"LOOP_CONTROL", "MUL_ADD_LLS", "MUL_SUB_LLS", "MUL_SUB_LRS"}
 NO_OUTPUT = {"NAH", "RET", "RET_VOID", "STR", "STR_CONST"}
 COMMUTATIVE = {"ADD", "AND", "EQ", "MUL", "NE", "OR", "XOR", "FADD", "FMUL"}
+
+ZERO_INPUT.add("GRT_ONCE_CONST")
+
+
+# Native immediate opcodes implement the same source operation with one literal
+# operand. Grail sees the semantic name and explicit CONST; the declared
+# immediate capability lets it bind that literal without naming the native
+# opcode family.
+SEMANTIC_OPERATION = {
+  "ADD_CONST": "ADD",
+  "AND_CONST": "AND",
+  "DIV_CONST": "DIV",
+  "EQ_CONST": "EQ",
+  "FADD_CONST": "FADD",
+  "FMUL_CONST": "FMUL",
+  "GEP_CONST": "GEP",
+  "GRT_ONCE_CONST": "GRT_ONCE",
+  "GTE_CONST": "GTE",
+  "GT_CONST": "GT",
+  "LD_CONST": "LD",
+  "LLS_CONST": "LLS",
+  "LT_CONST": "LT",
+  "MUL_CONST": "MUL",
+  "NE_CONST": "NE",
+  "OR_CONST": "OR",
+  "PHI_CONST": "PHI",
+  "REM_CONST": "REM",
+  "STR_CONST": "STR",
+  "SUB_CONST": "SUB",
+}
 
 
 # Composite RTL can assign a different external interface to a native opcode.
@@ -235,7 +276,8 @@ def _operation_template(operation, data_width, signature=None, input_indices=Non
   allocations += [Allocation(pin, at=dt) for pin, dt in inputs + outputs]
   symmetric = (("in0", "in1"),) if operation in COMMUTATIVE else ()
   return Template(
-    operation, "exec", operation, inputs, outputs, tuple(allocations), symmetric,
+    operation, "exec", SEMANTIC_OPERATION.get(operation, operation),
+    inputs, outputs, tuple(allocations), symmetric,
     binds, immediates,
   )
 

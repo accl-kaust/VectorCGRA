@@ -12,6 +12,7 @@ def main():
   parser.add_argument("--columns", type=int, default=2)
   parser.add_argument("--contexts", type=int, default=4)
   parser.add_argument("--data-width", type=int, default=32)
+  parser.add_argument("--registers-per-bank", type=int, default=8)
   parser.add_argument("--topology", choices=("Mesh", "KingMesh"), default="Mesh")
   parser.add_argument("--fabric", required=True, help="output cgra-fabric/1 JSON")
   parser.add_argument("--mapping", help="optional cgra-mapping/1 input to verify/lower")
@@ -22,6 +23,7 @@ def main():
     contexts=args.contexts,
     data_width=args.data_width,
     topology=args.topology,
+    registers_per_bank=args.registers_per_bank,
   )
   design.write_fabric(args.fabric)
   if args.mapping:
