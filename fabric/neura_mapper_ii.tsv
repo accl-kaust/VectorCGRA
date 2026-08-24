@@ -1,0 +1,16 @@
+# schema=vectorcgra-neura-mapper-ii/1
+# llvm_project=6146a88f60492b520a36f8f8f3231e15f3cc6082
+# neura=079506556fd15e055342e7cd7f6e179867cfa62b
+# cgra_bench=6729aaf225d0320e4e0d3b419e20483069a5a69b
+kernel	neura_mapper_ii
+axpy	5
+bicg	12
+bicg_int	10
+fft	20
+fir	5
+fir_vec	5
+gemm	17
+gemv	11
+histogram	6
+relu	5
+spmv	15
