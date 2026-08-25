@@ -16,7 +16,7 @@ from ..compare_neura import (
 from ..mapping import MappingDecision
 from ..design import VectorCgraDesign
 from ..mapping import MappingPackage
-from ..model import FabricError
+from ..model import DirectBind, FabricError, Template
 
 
 def mapping_for(design, decisions=(), io=(), ii=2, **changes):
@@ -109,6 +109,70 @@ def test_mapping_reader_rejects_non_generic_or_lossy_input(change, message):
   design = VectorCgraDesign(rows=1, columns=1)
   with pytest.raises(FabricError, match=message):
     MappingPackage.from_dict(mapping_for(design, **change))
+
+
+def test_fabric_emits_explicit_direct_bind_sources():
+  literal = compute_spec(
+    ("fu.single.ConstRTL.ConstRTL",), 32, 4, 2,
+  ).templates[0].to_wire()
+  assert literal["binds"] == [
+    {"name": "constValue", "source": "node_literal"},
+  ]
+
+  loop = compute_spec(
+    ("fu.single.LoopCounterRTL.LoopCounterRTL",), 32, 4, 2,
+  ).templates[0].to_wire()
+  assert loop["binds"] == [
+    {
+      "name": "loopLower",
+      "source": "node_parameter",
+      "parameter": "loopLower",
+    },
+    {
+      "name": "loopUpper",
+      "source": "node_parameter",
+      "parameter": "loopUpper",
+    },
+    {
+      "name": "loopStep",
+      "source": "node_parameter",
+      "parameter": "loopStep",
+    },
+  ]
+  assert "immediates" not in loop
+
+  stream = compute_spec(
+    ("fu.single.StreamingMemUnitRTL.StreamingMemUnitRTL",), 32, 4, 2,
+  ).templates[0].to_wire()
+  assert stream["binds"] == [
+    {
+      "name": "streamStart",
+      "source": "node_parameter",
+      "parameter": "streamStart",
+    },
+    {
+      "name": "streamStride",
+      "source": "node_parameter",
+      "parameter": "streamStride",
+    },
+    {
+      "name": "streamEnd",
+      "source": "node_parameter",
+      "parameter": "streamEnd",
+    },
+  ]
+  assert "immediates" not in stream
+
+
+def test_fabric_rejects_legacy_and_ambiguous_direct_bind_declarations():
+  with pytest.raises(FabricError, match="explicit DirectBind"):
+    Template("CONST", "exec", "CONST", binds=("constValue",))
+  with pytest.raises(FabricError, match="prohibited for node_literal"):
+    DirectBind("constValue", "node_literal", parameter="constValue")
+  with pytest.raises(FabricError, match="requires parameter"):
+    DirectBind("stride", "node_parameter")
+  with pytest.raises(FabricError, match="unsupported source"):
+    DirectBind("constValue", "literal")
 
 
 def test_fabric_is_deterministic_and_structural_changes_change_identity(tmp_path):
@@ -535,7 +599,9 @@ def test_all_fu_components_have_declared_operations_and_native_encodings():
     operation = operations[0]
     contract = compute_contract(path)
     template = next(item for item in contract.spec.templates if item.id == operation)
-    bind_names = set(template.binds) | {bind for _, bind in template.immediates}
+    bind_names = {bind.name for bind in template.binds} | {
+      bind for _, bind in template.immediates
+    }
     encoded = contract.encode((
       MappingDecision("fu", operation, 5, {name: 0 for name in bind_names}),
     ), 2, 4)

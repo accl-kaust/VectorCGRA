@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterable, Mapping, Tuple
 
 from .mapping import MappingDecision
-from .model import Allocation, ComponentSpec, FabricError, Resource, Template, pins
+from .model import Allocation, ComponentSpec, DirectBind, FabricError, Resource, Template, pins
 
 
 # The values are VectorCGRA's native ``lib.opt_type`` ABI. Keeping names and
@@ -239,16 +239,18 @@ class ComponentEncoding:
 
 def _native_bindings(operation):
   if operation == "CONST":
-    return ("constValue",), ()
+    return (DirectBind("constValue", "node_literal"),), ()
   if operation == "LOOP_COUNT":
     names = ("loopLower", "loopUpper", "loopStep")
   elif operation == "STREAM_LD":
     names = ("streamStart", "streamStride", "streamEnd")
   elif "CONST" in operation:
-    names = ("constValue",)
+    return (), (("imm_constValue", "constValue"),)
   else:
-    names = ()
-  return (), tuple((f"imm_{name}", name) for name in names)
+    return (), ()
+  return tuple(
+    DirectBind(name, "node_parameter", parameter=name) for name in names
+  ), ()
 
 
 def _operation_template(operation, data_width, signature=None, input_indices=None, latency=1):
@@ -351,7 +353,9 @@ def compute_encoder(spec: ComponentSpec, data_width: int):
       template = templates.get(decision.template)
       if template is None:
         raise FabricError(f"{spec.name} has no template {decision.template}")
-      expected_binds = set(template.binds) | {bind for _, bind in template.immediates}
+      expected_binds = {bind.name for bind in template.binds} | {
+        bind for _, bind in template.immediates
+      }
       if set(decision.binds) != expected_binds:
         raise FabricError(
           f"{spec.name}.{decision.template} requires binds {sorted(expected_binds)}"

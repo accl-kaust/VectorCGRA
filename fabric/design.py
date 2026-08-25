@@ -493,7 +493,7 @@ class VectorCgraDesign:
         raise FabricError(
           f"instance {decision.instance} has no template {decision.template}"
         )
-      expected_binds = set(template.binds) | {
+      expected_binds = {bind.name for bind in template.binds} | {
         bind for _, bind in template.immediates
       }
       if set(decision.binds) != expected_binds:
