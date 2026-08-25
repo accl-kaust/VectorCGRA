@@ -39,6 +39,7 @@ def _bind(value, where):
 
 @dataclass(frozen=True)
 class MappingDecision:
+  node: str
   instance: str
   template: str
   time: int
@@ -87,7 +88,7 @@ class MappingPackage:
       where = f"decisions[{index}]"
       if not isinstance(raw, dict):
         raise FabricError(f"{where} must be an object")
-      decision_keys = {"instance", "template", "time"}
+      decision_keys = {"node", "instance", "template", "time"}
       if set(raw) not in (decision_keys, decision_keys | {"binds"}):
         raise FabricError(f"{where} has unsupported or missing fields")
       raw_binds = raw.get("binds", {})
@@ -98,12 +99,14 @@ class MappingPackage:
         for name, value in raw_binds.items()
       }
       decision = MappingDecision(
+        _string(raw.get("node"), f"{where}.node"),
         _string(raw.get("instance"), f"{where}.instance"),
         _string(raw.get("template"), f"{where}.template"),
         _integer(raw.get("time"), f"{where}.time"),
         binds,
       )
       identity = (
+        decision.node,
         decision.instance,
         decision.template,
         decision.time,

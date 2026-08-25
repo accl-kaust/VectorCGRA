@@ -12,6 +12,12 @@ its II, allocates registers, masks values to component widths, and detects
 native field conflicts. It neither replicates decisions across unused contexts
 nor requires II to divide context capacity.
 
+Every decision also requires a stable `node` DFG ID. Execution decisions name
+the mapped node; route and storage decisions name the logical source/value
+owner being transported or retained. I/O records keep their existing `node`
+field. The strict reader rejects the old decision shape without `node`; native
+lowering preserves the identity boundary but does not encode it into controls.
+
 ```python
 from VectorCGRA.fabric import MappingPackage, VectorCgraDesign
 

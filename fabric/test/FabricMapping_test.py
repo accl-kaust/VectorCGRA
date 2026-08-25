@@ -75,6 +75,7 @@ def test_mapping_reader_preserves_absolute_time_and_signed_semantic_binds():
   design = VectorCgraDesign(rows=1, columns=1)
   package = MappingPackage.from_dict(mapping_for(design, (
     {
+      "node": "literal",
       "instance": "tile_0_0.fu",
       "template": "ADD_CONST",
       "time": 9,
@@ -83,6 +84,7 @@ def test_mapping_reader_preserves_absolute_time_and_signed_semantic_binds():
   ), io=(
     {"node": "result", "instance": "io_north_0_0_out", "time": 11, "direction": "output"},
   )))
+  assert package.decisions[0].node == "literal"
   assert package.decisions[0].time == 9
   assert package.decisions[0].binds == {"constValue": -1}
   assert package.io[0].time == 11
@@ -92,7 +94,8 @@ def test_mapping_reader_accepts_arbitrary_precision_binds():
   design = VectorCgraDesign(rows=1, columns=1)
   digits = "9" * 5000
   package = MappingPackage.from_dict(mapping_for(design, ({
-    "instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 0,
+    "node": "literal", "instance": "tile_0_0.fu",
+    "template": "ADD_CONST", "time": 0,
     "binds": {"constValue": "-" + digits},
   },)))
   value = package.decisions[0].binds["constValue"]
@@ -103,12 +106,36 @@ def test_mapping_reader_accepts_arbitrary_precision_binds():
 @pytest.mark.parametrize("change, message", (
   ({"schema": "cgra-kernel/1"}, "unsupported mapping schema"),
   ({"ii": 5}, "exceeds declared context capacity"),
-  ({"decisions": [{"instance": "x", "template": "y", "time": 0, "binds": {"v": 2}}]}, "decimal string"),
+  ({"decisions": [{"instance": "x", "template": "y", "time": 0}]},
+   "unsupported or missing fields"),
+  ({"decisions": [{
+    "node": "x", "instance": "x", "template": "y", "time": 0,
+    "binds": {"v": 2},
+  }]}, "decimal string"),
 ))
 def test_mapping_reader_rejects_non_generic_or_lossy_input(change, message):
   design = VectorCgraDesign(rows=1, columns=1)
   with pytest.raises(FabricError, match=message):
     MappingPackage.from_dict(mapping_for(design, **change))
+
+
+def test_mapping_reader_includes_node_in_decision_identity():
+  design = VectorCgraDesign(rows=1, columns=1)
+  package = MappingPackage.from_dict(mapping_for(design, (
+    {
+      "node": "left",
+      "instance": "tile_0_0.fu",
+      "template": "ADD",
+      "time": 0,
+    },
+    {
+      "node": "right",
+      "instance": "tile_0_0.fu",
+      "template": "ADD",
+      "time": 0,
+    },
+  )))
+  assert [decision.node for decision in package.decisions] == ["left", "right"]
 
 
 def test_fabric_emits_explicit_direct_bind_sources():
@@ -218,7 +245,7 @@ def test_fabric_exposes_only_native_io_and_memory_reachability():
   assert not ({"LD", "STR"} & interior_templates)
   with pytest.raises(FabricError, match="has no template LD"):
     design.lower_mapping(mapping_for(design, (
-      {"instance": "tile_1_1.fu", "template": "LD", "time": 0},
+      {"node": "load", "instance": "tile_1_1.fu", "template": "LD", "time": 0},
     )))
 
 
@@ -351,9 +378,9 @@ def test_rtl_payload_must_match_design_native_control_shape():
 def test_lowering_folds_absolute_decisions_without_replication():
   design = VectorCgraDesign(rows=1, columns=1, contexts=4)
   package = mapping_for(design, (
-    {"instance": "tile_0_0.fu", "template": "ADD", "time": 5},
-    {"instance": "tile_0_0.routing", "template": "in0_to_out4", "time": 5},
-    {"instance": "tile_0_0.fu_routing", "template": "in0_to_out0", "time": 5},
+    {"node": "sum", "instance": "tile_0_0.fu", "template": "ADD", "time": 5},
+    {"node": "sum", "instance": "tile_0_0.routing", "template": "in0_to_out4", "time": 5},
+    {"node": "sum", "instance": "tile_0_0.fu_routing", "template": "in0_to_out0", "time": 5},
   ))
   program = design.lower_mapping(package)
   assert len(program.controls[0]) == 2
@@ -370,7 +397,7 @@ def test_lowering_folds_absolute_decisions_without_replication():
 def test_lowering_omits_tiles_without_committed_decisions():
   design = VectorCgraDesign(rows=1, columns=2)
   program = design.lower_mapping(mapping_for(design, (
-    {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+    {"node": "sum", "instance": "tile_0_0.fu", "template": "ADD", "time": 0},
   )))
   assert set(program.controls) == {0}
 
@@ -382,6 +409,7 @@ def test_component_encoder_masks_bind_to_native_width_only_at_lowering():
   )
   program = design.lower_mapping(mapping_for(design, (
     {
+      "node": "literal",
       "instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 0,
       "binds": {"constValue": "-1"},
     },
@@ -416,6 +444,7 @@ def test_component_owned_sideband_bind_lowering(component, template, binds, expe
   )
   program = design.lower_mapping(mapping_for(design, (
     {
+      "node": "loop",
       "instance": "tile_0_0.fu", "template": template, "time": 3,
       "binds": binds,
     },
@@ -431,6 +460,7 @@ def test_unloadable_gep_and_unimplemented_phi_templates_are_not_declared():
   for template in ("GEP_2D", "GEP_2D_CONST", "GEP_3", "PHI_3"):
     with pytest.raises(FabricError, match=f"has no template {template}"):
       design.lower_mapping(mapping_for(design, ({
+        "node": "unsupported",
         "instance": "tile_0_0.fu", "template": template, "time": 0,
       },)))
 
@@ -438,12 +468,12 @@ def test_unloadable_gep_and_unimplemented_phi_templates_are_not_declared():
 def test_constants_follow_execution_order_per_tile():
   design = VectorCgraDesign(rows=1, columns=2)
   program = design.lower_mapping(mapping_for(design, (
-    {"instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 5,
-     "binds": {"constValue": "31"}},
-    {"instance": "tile_1_0.fu", "template": "ADD_CONST", "time": 4,
-     "binds": {"constValue": "40"}},
-    {"instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 4,
-     "binds": {"constValue": "30"}},
+    {"node": "const31", "instance": "tile_0_0.fu",
+     "template": "ADD_CONST", "time": 5, "binds": {"constValue": "31"}},
+    {"node": "const40", "instance": "tile_1_0.fu",
+     "template": "ADD_CONST", "time": 4, "binds": {"constValue": "40"}},
+    {"node": "const30", "instance": "tile_0_0.fu",
+     "template": "ADD_CONST", "time": 4, "binds": {"constValue": "30"}},
   )))
   assert [(item.tile, item.time) for item in program.constants] == [(0, 4), (0, 5), (1, 4)]
 
@@ -452,10 +482,10 @@ def test_staggered_constant_prologues_are_rejected():
   design = VectorCgraDesign(rows=1, columns=1)
   with pytest.raises(FabricError, match="staggered constant prologues"):
     design.lower_mapping(mapping_for(design, (
-      {"instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 3,
-       "binds": {"constValue": "31"}},
-      {"instance": "tile_0_0.fu", "template": "ADD_CONST", "time": 4,
-       "binds": {"constValue": "40"}},
+      {"node": "const31", "instance": "tile_0_0.fu",
+       "template": "ADD_CONST", "time": 3, "binds": {"constValue": "31"}},
+      {"node": "const40", "instance": "tile_0_0.fu",
+       "template": "ADD_CONST", "time": 4, "binds": {"constValue": "40"}},
     )))
 
 
@@ -463,6 +493,7 @@ def test_register_component_allocates_and_encodes_hold_locally():
   design = VectorCgraDesign(rows=1, columns=1, contexts=4, registers_per_bank=2)
   program = design.lower_mapping(mapping_for(design, (
     {
+      "node": "value",
       "instance": "tile_0_0.registers",
       "template": "fu_to_routing_bank0_hold0",
       "time": 1,
@@ -475,11 +506,13 @@ def test_register_component_allocates_and_encodes_hold_locally():
   assert write.write_reg_idx[0] == read.read_reg_idx[0]
   consecutive = design.lower_mapping(mapping_for(design, (
     {
+      "node": "value0",
       "instance": "tile_0_0.registers",
       "template": "fu_to_routing_bank0_hold0",
       "time": 1,
     },
     {
+      "node": "value1",
       "instance": "tile_0_0.registers",
       "template": "fu_to_routing_bank0_hold0",
       "time": 2,
@@ -489,6 +522,7 @@ def test_register_component_allocates_and_encodes_hold_locally():
   assert consecutive.controls[0][1].read_reg_idx[0] != consecutive.controls[0][1].write_reg_idx[0]
   with pytest.raises(FabricError, match="delay 2 reaches II 2"):
     design.lower_mapping(mapping_for(design, ({
+      "node": "value",
       "instance": "tile_0_0.registers",
       "template": "fu_to_routing_bank0_hold2",
       "time": 1,
@@ -499,11 +533,13 @@ def test_fu_result_pipeline_captures_in_producer_control_step():
   design = VectorCgraDesign(rows=1, columns=1, contexts=4)
   program = design.lower_mapping(mapping_for(design, (
     {
+      "node": "value",
       "instance": "tile_0_0.fu_routing",
       "template": "in0_to_out4",
       "time": 1,
     },
     {
+      "node": "value",
       "instance": "tile_0_0.registers",
       "template": "fu_to_routing_bank0_hold0",
       "time": 1,
@@ -518,11 +554,13 @@ def test_fu_result_pipeline_captures_in_producer_control_step():
 
   consecutive = design.lower_mapping(mapping_for(design, (
     {
+      "node": "value0",
       "instance": "tile_0_0.registers",
       "template": "fu_to_routing_bank0_hold0",
       "time": 1,
     },
     {
+      "node": "value1",
       "instance": "tile_0_0.registers",
       "template": "fu_to_routing_bank0_hold0",
       "time": 2,
@@ -536,13 +574,15 @@ def test_native_field_conflict_is_rejected():
   design = VectorCgraDesign(rows=1, columns=1)
   with pytest.raises(FabricError, match="conflicting writes"):
     design.lower_mapping(mapping_for(design, (
-      {"instance": "tile_0_0.routing", "template": "in0_to_out4", "time": 0},
-      {"instance": "tile_0_0.routing", "template": "in1_to_out4", "time": 0},
+      {"node": "left", "instance": "tile_0_0.routing",
+       "template": "in0_to_out4", "time": 0},
+      {"node": "right", "instance": "tile_0_0.routing",
+       "template": "in1_to_out4", "time": 0},
     )))
   with pytest.raises(FabricError, match="multiple execution decisions"):
     design.lower_mapping(mapping_for(design, (
-      {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
-      {"instance": "tile_0_0.fu", "template": "ADD", "time": 2},
+      {"node": "left", "instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+      {"node": "right", "instance": "tile_0_0.fu", "template": "ADD", "time": 2},
     )))
 
 
@@ -565,7 +605,7 @@ def test_fingerprint_and_identifier_validation_precedes_native_encoding():
     design.lower_mapping(mapping_for(design, fabric="sha256:" + "0" * 64))
   with pytest.raises(FabricError, match="unknown instance"):
     design.lower_mapping(mapping_for(design, (
-      {"instance": "tile_9_9.fu", "template": "ADD", "time": 0},
+      {"node": "sum", "instance": "tile_9_9.fu", "template": "ADD", "time": 0},
     )))
 
 
@@ -603,7 +643,9 @@ def test_all_fu_components_have_declared_operations_and_native_encodings():
       bind for _, bind in template.immediates
     }
     encoded = contract.encode((
-      MappingDecision("fu", operation, 5, {name: 0 for name in bind_names}),
+      MappingDecision("test_node", "fu", operation, 5, {
+        name: 0 for name in bind_names
+      }),
     ), 2, 4)
     assert encoded.fragments[0][0] == 1
     assert encoded.fragments[0][1]["operation"] == OPCODES[
@@ -719,7 +761,7 @@ def test_native_control_word_uses_existing_ctrl_bitstream_type():
 
   design = VectorCgraDesign(rows=1, columns=1)
   program = design.lower_mapping(mapping_for(design, (
-    {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+    {"node": "sum", "instance": "tile_0_0.fu", "template": "ADD", "time": 0},
   )))
   CtrlType = mk_ctrl(4, 2, 4, 4, 8)
   words = program.packed_controls(CtrlType)
@@ -741,6 +783,7 @@ def test_semantic_compare_immediate_uses_native_template_and_width():
   templates = {item["id"]: item for item in document["types"][type_id]["templates"]}
   assert templates["GT_CONST"]["op"] == "GT"
   program = design.lower_mapping(mapping_for(design, ({
+    "node": "literal",
     "instance": "tile_0_0.fu", "template": "GT_CONST", "time": 0,
     "binds": {"constValue": "-2"},
   },)))
@@ -767,9 +810,9 @@ def test_configuration_packets_include_native_prologues():
 
   design = VectorCgraDesign(rows=1, columns=1)
   program = design.lower_mapping(mapping_for(design, (
-    {"instance": "tile_0_0.fu", "template": "ADD", "time": 3},
-    {"instance": "tile_0_0.routing", "template": "in2_to_out0", "time": 3},
-    {"instance": "tile_0_0.fu_routing", "template": "in1_to_out1", "time": 3},
+    {"node": "sum", "instance": "tile_0_0.fu", "template": "ADD", "time": 3},
+    {"node": "sum", "instance": "tile_0_0.routing", "template": "in2_to_out0", "time": 3},
+    {"node": "sum", "instance": "tile_0_0.fu_routing", "template": "in1_to_out1", "time": 3},
   ), ii=2))
   DataType = mk_data(32, 1)
   CtrlType = mk_ctrl(4, 2, 4, 4, 8)
@@ -811,7 +854,7 @@ def test_execution_packets_add_native_total_count_and_launch():
 
   design = VectorCgraDesign(rows=1, columns=1)
   program = design.lower_mapping(mapping_for(design, (
-    {"instance": "tile_0_0.fu", "template": "ADD", "time": 1},
+    {"node": "sum", "instance": "tile_0_0.fu", "template": "ADD", "time": 1},
   ), ii=2))
   DataType = mk_data(32, 1)
   CtrlType = mk_ctrl(4, 2, 4, 4, 8)
@@ -835,7 +878,7 @@ def test_execution_packets_add_native_total_count_and_launch():
 def test_execution_count_includes_absolute_schedule_prologues():
   design = VectorCgraDesign(rows=1, columns=1)
   program = design.lower_mapping(mapping_for(design, (
-    {"instance": "tile_0_0.fu", "template": "ADD", "time": 5},
+    {"node": "sum", "instance": "tile_0_0.fu", "template": "ADD", "time": 5},
   ), io=(
     {"node": "result", "instance": "io_north_0_0_out", "time": 7,
      "direction": "output"},
@@ -866,7 +909,7 @@ def test_generic_mapping_drives_existing_adder_rtl_simulation():
     fu_components=("fu.single.AdderRTL.AdderRTL",),
   )
   program = design.lower_mapping(mapping_for(design, (
-    {"instance": "tile_0_0.fu", "template": "ADD", "time": 0},
+    {"node": "sum", "instance": "tile_0_0.fu", "template": "ADD", "time": 0},
   ), ii=1))
   DataType = mk_data(16, 1)
   CtrlType = mk_ctrl(2, 2, 4, 4, 8)
