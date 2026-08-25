@@ -62,6 +62,37 @@ class Allocation:
 
 
 @dataclass(frozen=True)
+class DirectBind:
+  name: str
+  source: str
+  parameter: Optional[str] = None
+
+  def __post_init__(self):
+    if not isinstance(self.name, str) or not self.name:
+      raise FabricError("direct bind name must not be empty")
+    if self.source == "node_literal":
+      if self.parameter is not None:
+        raise FabricError(
+          f"direct bind {self.name}: parameter is prohibited for node_literal"
+        )
+    elif self.source == "node_parameter":
+      if not isinstance(self.parameter, str) or not self.parameter:
+        raise FabricError(
+          f"direct bind {self.name}: node_parameter requires parameter"
+        )
+    else:
+      raise FabricError(
+        f"direct bind {self.name}: unsupported source {self.source!r}"
+      )
+
+  def to_wire(self):
+    result = {"name": self.name, "source": self.source}
+    if self.source == "node_parameter":
+      result["parameter"] = self.parameter
+    return result
+
+
+@dataclass(frozen=True)
 class Template:
   id: str
   role: str
@@ -70,7 +101,7 @@ class Template:
   outputs: Tuple[Tuple[str, int], ...] = ()
   allocations: Tuple[Allocation, ...] = ()
   symmetric: Tuple[Tuple[str, ...], ...] = ()
-  binds: Tuple[str, ...] = ()
+  binds: Tuple[DirectBind, ...] = ()
   immediates: Tuple[Tuple[str, str], ...] = ()
   hop_weight: Optional[int] = None
   attrs: Mapping[str, Any] = field(default_factory=dict)
@@ -85,14 +116,17 @@ class Template:
         raise FabricError(f"route {self.id}: needs nonnegative hop_weight")
     elif self.hop_weight is not None:
       raise FabricError(f"execution {self.id}: cannot declare hop_weight")
-    if len(set(self.binds)) != len(self.binds):
+    if any(not isinstance(bind, DirectBind) for bind in self.binds):
+      raise FabricError(f"template {self.id}: binds must be explicit DirectBind objects")
+    bind_names = [bind.name for bind in self.binds]
+    if len(set(bind_names)) != len(bind_names):
       raise FabricError(f"template {self.id}: duplicate bind")
     immediate_inputs = [item[0] for item in self.immediates]
     immediate_binds = [item[1] for item in self.immediates]
     if (
       len(set(immediate_inputs)) != len(immediate_inputs)
       or len(set(immediate_binds)) != len(immediate_binds)
-      or set(immediate_binds) & set(self.binds)
+      or set(immediate_binds) & set(bind_names)
     ):
       raise FabricError(f"template {self.id}: invalid immediate declaration")
     if not set(immediate_inputs) <= {name for name, _ in self.inputs}:
@@ -115,7 +149,7 @@ class Template:
     if self.symmetric:
       result["sym"] = [list(group) for group in self.symmetric]
     if self.binds:
-      result["binds"] = list(self.binds)
+      result["binds"] = [bind.to_wire() for bind in self.binds]
     if self.immediates:
       result["immediates"] = [
         {"input": input_pin, "bind": bind}

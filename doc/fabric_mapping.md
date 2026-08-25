@@ -12,6 +12,12 @@ its II, allocates registers, masks values to component widths, and detects
 native field conflicts. It neither replicates decisions across unused contexts
 nor requires II to divide context capacity.
 
+Every decision also requires a stable `node` DFG ID. Execution decisions name
+the mapped node; route and storage decisions name the logical source/value
+owner being transported or retained. I/O records keep their existing `node`
+field. The strict reader rejects the old decision shape without `node`; native
+lowering preserves the identity boundary but does not encode it into controls.
+
 ```python
 from VectorCGRA.fabric import MappingPackage, VectorCgraDesign
 
@@ -36,6 +42,16 @@ encoder. Native immediate variants keep native template IDs while declaring
 the semantic operation they implement. Thus Grail can select `GT_CONST` for a
 semantic `GT` with an explicit literal, while only VectorCGRA names the opcode,
 masks the bind, and loads its constant queue.
+
+Direct binds never leave their semantic source implicit. Literal-producing
+templates declare `{"name": "constValue", "source": "node_literal"}`.
+Configuration carried by a semantic node parameter declares `{"name":
+"loopLower", "source": "node_parameter", "parameter": "loopLower"}`; loop and
+streaming configuration use the same bind name and parameter key. Grail rejects
+legacy string binds, unknown fields or sources, missing `node_parameter` keys,
+and parameters attached to `node_literal`.
+This declaration metadata does not change `cgra-mapping/1`: decision `binds`
+remain name-to-unmasked-decimal-string objects.
 
 FU execution and crossbars handshake within a control step. Logical FU results
 appear at the next control decision. Directional channels declare symbolic
@@ -76,10 +92,11 @@ third. Consequently the fabric exposes only loadable `GEP`/`GEP_CONST` and
 two-input `PHI` templates. The packer never invents an opcode, stride, or
 three-input behavior.
 
-Literal operands provide opaque immediate binds. Component encoders alone turn
-them into native constant or sideband packets. Grail never names or interprets
-those commands. `iterations` and `drain` on `NativeProgram` affect only finite
-execution length; they do not change the configuration image.
+Literal operands use explicit immediate inputs; source-node configuration uses
+the direct-bind declarations above. Component encoders alone turn either kind
+of semantic bind into native constant or sideband packets. Grail never names or
+interprets those commands. `iterations` and `drain` on `NativeProgram` affect
+only finite execution length; they do not change the configuration image.
 
 `VectorAdderRTL` and `VectorMulRTL` are internal lane primitives, not tile FUs.
 Their configurable combo components own their declarations and encoders.
